@@ -397,6 +397,8 @@ describe('keys encrypt', () => {
 
     expect(await encryptConfigFile({ configPath, passphrase: PASSPHRASE })).toBe(0);
     expect(readFileSync(configPath, 'utf-8')).toBe(once);
+    const parsed = parse(once) as { keys: Array<{ key: string }> };
+    expect(parsed.keys.every((entry) => isEnvelope(entry.key))).toBe(true);
     expect(readFileSync(`${configPath}.backup`, 'utf-8')).toBe(backup);
     expect(logs.join('\n')).toContain('Nothing to encrypt');
   });

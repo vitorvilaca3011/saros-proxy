@@ -39,15 +39,15 @@ export const LOG_REDACT_PATHS = [
 
 /**
  * Mask a secret key: show first 4 and last 4 characters.
- * Masks keys matching common patterns (sk-, key-, api-, token-)
- * or any string longer than 20 characters.
+ * Masks keys matching the provider prefixes (oc_sk_, sk-, user_, key-, api-,
+ * token-) or any string of 20 characters or more.
  */
 export function maskKey(key: string): string {
   if (!key || key.length < 4) return '****';
 
   // Detect common secret patterns
-  const patterns = [/^sk-/, /^key-/, /^api-/, /^token-/];
-  const isSecret = patterns.some((p) => p.test(key)) || key.length > 20;
+  const patterns = [/^sk-/, /^oc_sk_/, /^user_/, /^key-/, /^api-/, /^token-/];
+  const isSecret = patterns.some((p) => p.test(key)) || key.length >= 20;
 
   if (!isSecret) return key; // Not a known secret pattern, show as-is
 

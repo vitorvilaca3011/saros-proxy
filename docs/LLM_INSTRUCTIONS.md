@@ -188,6 +188,38 @@ saros-proxy secret status   # confirm which source wins; never prints the value
 saros-proxy serve           # foreground fallback: prompts once if no source exists
 ```
 
+Key management after setup (never hand-edit config.yaml):
+
+```bash
+# The key never comes from an argument: pipe it (first stdin line) or answer the hidden prompt.
+printf '%s\n' "$NEW_KEY" | saros-proxy keys add work --key-stdin --no-probe
+printf '%s\n' "$NEW_KEY" | saros-proxy keys replace work --key-stdin
+saros-proxy keys disable work       # retire without deleting (enable reverses it)
+saros-proxy keys rm work --force --no-backup
+saros-proxy restart                 # apply; the keys command never restarts the daemon
+```
+
+- **No argv keys.** A key passed positionally is a usage error, because argv
+  lands in `ps` and shell history. Use `--key-stdin` or the hidden prompt.
+- **The default follows the file.** A config that already holds `enc:v1:`
+  envelopes gets the new value sealed (the passphrase is verified against an
+  existing envelope, so a wrong one exits 1 with nothing written). An
+  all-plaintext config stores plaintext and keeps the boot warning; it must
+  not invent a passphrase requirement. `--plaintext` is the explicit opt-out
+  on an encrypted config (prints the downgrade warning and `keys encrypt` as
+  the close-out); `--encrypt` seals on a plaintext config, after which the
+  next boot requires a passphrase source (`SAROS_PASSPHRASE`, the OS store, or
+  a TTY prompt) because the file mixes an envelope with plaintext keys, and
+  `keys encrypt` seals the rest.
+- **Do not remove or disable the last enabled key.** `rm` refuses to remove a
+  node when no enabled key would remain, and `disable` refuses to leave zero
+  enabled keys (the next boot fails with "No valid API keys configured");
+  `--force` overrides. `add` on its first seal, `rm`/`replace` create
+  `<config>.backup` once, a byte-for-byte copy of the file (plaintext only
+  when the file was plaintext at that moment), unless `--no-backup` is given.
+- **Symlinked configs are safe:** the real target is rewritten and the link
+  survives; the backup lands beside the target (`real/config.yaml.backup`).
+
 Passphrase sources, first match wins: `SAROS_PASSPHRASE`, then the OS store
 (`secret-tool` on Linux, `security` on macOS, DPAPI on Windows), then a hidden
 TTY prompt in foreground `serve` only. A config with `enc:v1:` keys and no
