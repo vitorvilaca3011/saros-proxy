@@ -511,11 +511,14 @@ byte copy of the file, so plaintext only if the file was plaintext at that
 moment); `rm` and `disable` refuse to leave zero enabled keys unless `--force`
 is given.
 
-The backup is written **in plaintext** (mode 0600) on purpose: it is the
-recovery path if the passphrase is lost. Delete it after the first successful
-boot, or pass `--no-backup` to skip it. A symlinked config (dotfile setups) is
-rewritten through its real target — the link survives and the target is
-encrypted.
+The backup is written with mode 0600 and, when the file it copies was still
+plaintext, it **is** the recovery path if the passphrase is lost; on an
+encrypted config it is only a copy of the ciphertext, so it cannot recover a
+forgotten passphrase. Delete it after the first successful boot, or pass
+`--no-backup` to skip it. A symlinked config (dotfile setups) is rewritten
+through its real target — the link survives and the target is encrypted; the
+backup lands beside that target (`real/config.yaml.backup`), not beside the
+link.
 
 **Cost of the KDF:** the envelope uses scrypt N=2^15, r=8, p=1 (about 32 MiB
 and ~70 ms per key on a current laptop). Boot derives the key once per

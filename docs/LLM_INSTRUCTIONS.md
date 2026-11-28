@@ -218,7 +218,7 @@ saros-proxy restart                 # apply; the keys command never restarts the
   `<config>.backup` once, a byte-for-byte copy of the file (plaintext only
   when the file was plaintext at that moment), unless `--no-backup` is given.
 - **Symlinked configs are safe:** the real target is rewritten and the link
-  survives.
+  survives; the backup lands beside the target (`real/config.yaml.backup`).
 
 Passphrase sources, first match wins: `SAROS_PASSPHRASE`, then the OS store
 (`secret-tool` on Linux, `security` on macOS, DPAPI on Windows), then a hidden
