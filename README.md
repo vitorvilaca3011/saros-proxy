@@ -432,9 +432,9 @@ The `provider` field is optional — it wins over prefix inference and is requir
 
 The `enabled` field is optional (default `true`). Setting `enabled: false` retires a key without deleting it: it never enters rotation, is never counted as a failure, and `/health` reports it as `disabledByConfig: true` (the 503 lists it as `disabled_by_config`). A revoked key is usually better retired than deleted — the credential stays for the record and comes back with a one-word edit.
 
-**Managing keys from the CLI:** `keys add` appends an entry, `keys replace` rotates one in place, `keys disable`/`keys enable` toggles the retirement flag, and `keys rm` deletes the node. Each command rewrites only its node, so comments and key order survive, and none of them prints the credential. The key is read from a hidden terminal prompt or from `--key-stdin` (first line) — never from an argument, where `ps` and shell history would record it.
+**Managing keys from the CLI:** `keys add` appends an entry, `keys replace` rotates one in place, `keys disable`/`keys enable` toggles the retirement flag, and `keys rm` deletes the node. Each command rewrites the document in place: comments and key order survive, though the serializer may normalize spacing. None of them prints the credential. The key is read from a hidden terminal prompt or from `--key-stdin` (first line) — never from an argument, where `ps` and shell history would record it.
 
-The default follows the file's posture: on a config that already holds `enc:v1:` envelopes, `add`/`replace` seal the new value, after verifying the passphrase against an existing envelope (a mismatch exits 1 before anything is written). On an all-plaintext config the value stays plaintext with the usual boot warning. `--plaintext` forces a raw value into an encrypted config (it warns about the downgrade and points at `keys encrypt` to close it); `--encrypt` seals the value even on a plaintext config — the file then mixes an envelope with plaintext keys, so the next boot requires a passphrase source (`SAROS_PASSPHRASE`, the OS store, or a TTY prompt); `keys encrypt` seals the rest. `rm` and `replace` copy the file to `<config>.backup` once, byte for byte (`--no-backup` skips it, and `rm --no-backup` is the destructive choice) — that copy is plaintext only when the file was already plaintext. `rm` and `disable` refuse to leave zero enabled keys unless `--force` is given. These commands never restart the daemon: when one answers `/health` on the configured port they print the `saros-proxy restart` reminder.
+The default follows the file's posture: on a config that already holds `enc:v1:` envelopes, `add`/`replace` seal the new value, after verifying the passphrase against an existing envelope (a mismatch exits 1 before anything is written). On an all-plaintext config the value stays plaintext with the usual boot warning. `--plaintext` forces a raw value into an encrypted config (it warns about the downgrade and points at `keys encrypt` to close it); `--encrypt` seals the value even on a plaintext config — the file then mixes an envelope with plaintext keys, so the next boot requires a passphrase source (`SAROS_PASSPHRASE`, the OS store, or a TTY prompt); `keys encrypt` seals the rest. `add` on its first seal, `rm` and `replace` copy the file to `<config>.backup` next to the target's real path once, byte for byte (a symlinked config backs up the real target, e.g. `real/config.yaml.backup`; `--no-backup` skips it, and `rm --no-backup` is the destructive choice) — that copy is plaintext only when the file was already plaintext. `rm` and `disable` refuse to leave zero enabled keys unless `--force` is given. These commands never restart the daemon: when one answers `/health` on the configured port they print the `saros-proxy restart` reminder.
 
 **Per-provider upstream override (optional):**
 
@@ -505,10 +505,11 @@ on an all-plaintext config the value stays plaintext with the boot warning.
 `--plaintext` is the explicit downgrade on an encrypted config, `--encrypt`
 seals on a plaintext one — the next boot then requires a passphrase source
 (`SAROS_PASSPHRASE`, the OS store, or a TTY prompt) because the file mixes
-envelopes and plaintext; `keys encrypt` seals the rest. `rm`/`replace` take
-the same one-time backup as `keys encrypt` (a byte copy of the file, so
-plaintext only if the file was plaintext at that moment); `rm`/`disable`
-refuse to leave zero enabled keys unless `--force` is given.
+envelopes and plaintext; `keys encrypt` seals the rest. `add` on its first
+seal and `rm`/`replace` take the same one-time backup as `keys encrypt` (a
+byte copy of the file, so plaintext only if the file was plaintext at that
+moment); `rm` and `disable` refuse to leave zero enabled keys unless `--force`
+is given.
 
 The backup is written **in plaintext** (mode 0600) on purpose: it is the
 recovery path if the passphrase is lost. Delete it after the first successful

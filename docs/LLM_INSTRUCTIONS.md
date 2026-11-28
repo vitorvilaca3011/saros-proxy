@@ -211,10 +211,12 @@ saros-proxy restart                 # apply; the keys command never restarts the
   next boot requires a passphrase source (`SAROS_PASSPHRASE`, the OS store, or
   a TTY prompt) because the file mixes an envelope with plaintext keys, and
   `keys encrypt` seals the rest.
-- **Do not remove the last enabled key.** `rm`/`disable` refuse when the result
-  would have zero enabled keys (the next boot fails with "No valid API keys
-  configured"); `--force` overrides. `rm`/`replace` create `<config>.backup`
-  once, in plaintext, unless `--no-backup` is given.
+- **Do not remove or disable the last enabled key.** `rm` refuses to remove a
+  node when no enabled key would remain, and `disable` refuses to leave zero
+  enabled keys (the next boot fails with "No valid API keys configured");
+  `--force` overrides. `add` on its first seal, `rm`/`replace` create
+  `<config>.backup` once, a byte-for-byte copy of the file (plaintext only
+  when the file was plaintext at that moment), unless `--no-backup` is given.
 - **Symlinked configs are safe:** the real target is rewritten and the link
   survives.
 
