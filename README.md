@@ -512,13 +512,13 @@ moment); `rm` and `disable` refuse to leave zero enabled keys unless `--force`
 is given.
 
 The backup is written with mode 0600 and, when the file it copies was still
-plaintext, it **is** the recovery path if the passphrase is lost; on an
-encrypted config it is only a copy of the ciphertext, so it cannot recover a
-forgotten passphrase. Delete it after the first successful boot, or pass
-`--no-backup` to skip it. A symlinked config (dotfile setups) is rewritten
-through its real target — the link survives and the target is encrypted; the
-backup lands beside that target (`real/config.yaml.backup`), not beside the
-link.
+fully plaintext, it **is** the recovery path if the passphrase is lost. On an
+encrypted config it is a copy of the ciphertext (plus any entry that was still
+unsealed at that moment), so it cannot recover a forgotten passphrase. Delete
+it after the first successful boot, or pass `--no-backup` to skip it. A
+symlinked config (dotfile setups) is rewritten through its real target — the
+link survives and the target is encrypted; the backup lands beside that target
+(`real/config.yaml.backup`), not beside the link.
 
 **Cost of the KDF:** the envelope uses scrypt N=2^15, r=8, p=1 (about 32 MiB
 and ~70 ms per key on a current laptop). Boot derives the key once per
@@ -1110,12 +1110,14 @@ Practical guidance:
 - The passphrase must be high entropy and independent from the API keys; the
   envelope only makes an offline attack expensive, not impossible. `secret set`
   warns below 12 characters; no length is enforced.
-- `keys encrypt` writes `<config>.backup` in plaintext (0600) once, because it
-  copies the file before sealing it. `keys rm` and `keys replace` reuse the
-  same one-time copy, but theirs holds whatever the file had at that moment —
-  plaintext on a plaintext config, ciphertext on an encrypted one. Delete it
-  after the first successful boot, or use `--no-backup`. Any directory/dotfile
-  backup taken before that deletion contains the original keys.
+- `keys encrypt` writes `<config>.backup` (0600) once, as a copy of the file
+  before sealing: it holds the plaintext keys that are about to be sealed, plus
+  the ciphertext of any entry that was already sealed, so it cannot recover a
+  forgotten passphrase. `keys rm` and `keys replace` reuse the same one-time
+  copy, but theirs holds whatever the file had at that moment — plaintext on a
+  plaintext config, ciphertext on an encrypted one. Delete it after the first
+  successful boot, or use `--no-backup`. Any directory/dotfile backup taken
+  before that deletion contains the original keys.
 - `saros-proxy secret status` shows which source would win and never prints a
   value.
 
