@@ -26,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { parse, parseDocument, type YAMLMap } from 'yaml';
 import {
   assertUniqueLabel,
+  encryptConfigFile,
   findKeyNode,
   runKeysCommand,
   setEnabledFlag,
@@ -37,10 +38,12 @@ import { DEFAULT_PORT } from '../src/constants.js';
 import type { KeyIdentification } from '../src/providers/index.js';
 
 const PASSPHRASE = 'keys-crud-passphrase-fixture';
+const PASSPHRASE_B = 'keys-crud-other-passphrase-fixture';
 const KEY_A = 'oc_sk_keys_crud_first_key_0001';
 const KEY_B = 'user_keys_crud_second_key_0002';
 const KEY_C = 'oc_sk_keys_crud_third_key_0003';
 const KEY_NEW = 'oc_sk_keys_crud_rotated_key_0004';
+const KEY_AMBIGUOUS = 'sk-keys_crud_ambiguous_key_0005';
 /** Exactly the 20-character minimum: it still must be masked. */
 const KEY_MIN = 'oc_sk_12345678901234';
 
@@ -213,6 +216,25 @@ describe('keys add|replace|enable|disable|rm', () => {
     expect(output()).not.toContain(KEY_NEW);
   });
 
+  it('refuses to change a label that appears twice in the config', async () => {
+    writeFixture([
+      { label: 'dup', key: KEY_A },
+      { label: 'other', key: KEY_B },
+      { label: 'dup', key: KEY_C },
+    ]);
+    const before = sha256(configPath);
+
+    expect(await runKeysCommand(['rm', 'dup'], opts())).toBe(1);
+    expect(errors.join('\n')).toContain('"dup" appears twice (keys[0], keys[2])');
+    expect(errors.join('\n')).toContain('fix the config by hand');
+    expect(sha256(configPath)).toBe(before);
+
+    errors.length = 0;
+    expect(await runKeysCommand(['disable', 'dup'], opts())).toBe(1);
+    expect(errors.join('\n')).toContain('appears twice');
+    expect(sha256(configPath)).toBe(before);
+  });
+
   it('rejects a structurally invalid key without writing', async () => {
     writeFixture([{ label: 'alpha', key: KEY_A }]);
     const before = sha256(configPath);
@@ -305,26 +327,36 @@ describe('keys add|replace|enable|disable|rm', () => {
 
   it('identifies the provider through the smoke-test path', async () => {
     writeFixture([{ label: 'alpha', key: KEY_A }]);
+    const identify = vi.fn(async (key: string) => {
+      expect(key).toBe(KEY_NEW);
+      return identification('commandcode', 'verified');
+    });
 
     const code = await runKeysCommand(['add', 'gamma', '--key-stdin'], opts({
       input: stdinLine(KEY_NEW),
-      identify: async () => identification('commandcode', 'verified'),
+      identify,
     }));
 
     expect(code).toBe(0);
+    expect(identify).toHaveBeenCalledWith(KEY_NEW);
     expect(readKeys(configPath)[1]).toMatchObject({ provider: 'commandcode' });
   });
 
   it('rejects a key the provider identifies as invalid', async () => {
     writeFixture([{ label: 'alpha', key: KEY_A }]);
     const before = sha256(configPath);
+    const identify = vi.fn(async (key: string) => {
+      expect(key).toBe(KEY_NEW);
+      return identification(null, 'invalid');
+    });
 
     const code = await runKeysCommand(['add', 'gamma', '--key-stdin'], opts({
       input: stdinLine(KEY_NEW),
-      identify: async () => identification(null, 'invalid'),
+      identify,
     }));
 
     expect(code).toBe(1);
+    expect(identify).toHaveBeenCalledWith(KEY_NEW);
     expect(errors.join('\n')).toContain('nothing was written');
     expect(errors.join('\n')).toContain('--provider');
     expect(sha256(configPath)).toBe(before);
@@ -426,6 +458,26 @@ describe('keys add|replace|enable|disable|rm', () => {
     expect(output()).not.toContain(KEY_NEW);
   });
 
+  it('names a damaged envelope instead of blaming the passphrase', async () => {
+    writeFileSync(
+      configPath,
+      fixtureYaml([{ label: 'broken', key: 'enc:v1:garbage' }]),
+      'utf-8',
+    );
+    const before = sha256(configPath);
+
+    const code = await runKeysCommand(['add', 'gamma', '--key-stdin', '--no-probe'], opts({
+      input: stdinLine(KEY_NEW),
+      passphrase: PASSPHRASE,
+    }));
+
+    expect(code).toBe(1);
+    expect(errors.join('\n')).toContain('broken');
+    expect(errors.join('\n')).toContain('corrupt');
+    expect(errors.join('\n')).not.toContain('does not open');
+    expect(sha256(configPath)).toBe(before);
+  });
+
   it('exits 1 naming the three sources when no passphrase is available', async () => {
     writeFileSync(
       configPath,
@@ -485,6 +537,94 @@ describe('keys add|replace|enable|disable|rm', () => {
     expect(logs.join('\n')).toContain('OPENCODE_GO_ENCRYPTION_KEY');
   });
 
+  it('warns about legacy keys even when the new value is sealed', async () => {
+    writeFileSync(
+      configPath,
+      fixtureYaml([{ label: 'legacy', key: 'enc:scrypt:c2FsdA==:aXY=:Y3Q=:dGFn' }]),
+      'utf-8',
+    );
+
+    const code = await runKeysCommand(
+      ['add', 'gamma', '--key-stdin', '--no-probe', '--encrypt'],
+      opts({ input: stdinLine(KEY_NEW), passphrase: PASSPHRASE }),
+    );
+
+    expect(code).toBe(0);
+    expect(isEnvelope(readKeys(configPath)[1].key as string)).toBe(true);
+    expect(logs.join('\n')).toContain('enc:scrypt');
+    expect(logs.join('\n')).toContain('OPENCODE_GO_ENCRYPTION_KEY');
+  });
+
+  it('verifies the passphrase against existing envelopes before keys encrypt', async () => {
+    writeFileSync(
+      configPath,
+      fixtureYaml([
+        { label: 'sealed', key: encryptValue(KEY_A, PASSPHRASE, 'sealed') },
+        { label: 'plain', key: KEY_B },
+      ]),
+      'utf-8',
+    );
+    const before = sha256(configPath);
+
+    expect(await encryptConfigFile({ configPath, passphrase: PASSPHRASE_B })).toBe(1);
+    expect(errors.join('\n')).toContain('does not open');
+    expect(sha256(configPath)).toBe(before);
+
+    expect(await encryptConfigFile({ configPath, passphrase: PASSPHRASE })).toBe(0);
+    const loaded = loadConfig(configPath, { passphrase: PASSPHRASE });
+    expect(loaded.keys.map((entry) => entry.key).sort()).toEqual([KEY_A, KEY_B].sort());
+  });
+
+  it('asks twice for the first TTY passphrase in keys encrypt', async () => {
+    writeFixture([{ label: 'alpha', key: KEY_A }]);
+    const before = sha256(configPath);
+    const input = tty();
+    const confirmPassphrase = vi.fn(async () => 'different-passphrase');
+
+    const pending = encryptConfigFile({
+      configPath,
+      input,
+      output: new PassThrough(),
+      allowTty: true,
+      env: {},
+      platform: 'linux',
+      run: () => ({ ok: false, stdout: '', reason: 'not populated' }),
+      confirmPassphrase,
+    });
+    input.write(`${PASSPHRASE}\n`);
+
+    expect(await pending).toBe(1);
+    expect(errors.join('\n')).toContain('do not match');
+    expect(confirmPassphrase).toHaveBeenCalledTimes(1);
+    expect(sha256(configPath)).toBe(before);
+    expect(existsSync(`${configPath}.backup`)).toBe(false);
+  });
+
+  it('seals keys encrypt after a confirmed first TTY passphrase', async () => {
+    writeFixture([{ label: 'alpha', key: KEY_A }]);
+    const original = readFileSync(configPath, 'utf-8');
+    const input = tty();
+    const confirmPassphrase = vi.fn(async () => PASSPHRASE);
+
+    const pending = encryptConfigFile({
+      configPath,
+      input,
+      output: new PassThrough(),
+      allowTty: true,
+      env: {},
+      platform: 'linux',
+      run: () => ({ ok: false, stdout: '', reason: 'not populated' }),
+      confirmPassphrase,
+    });
+    input.write(`${PASSPHRASE}\n`);
+
+    expect(await pending).toBe(0);
+    expect(confirmPassphrase).toHaveBeenCalledTimes(1);
+    expect(readFileSync(configPath, 'utf-8')).toContain('enc:v1:');
+    expect(readFileSync(`${configPath}.backup`, 'utf-8')).toBe(original);
+    expect(loadConfig(configPath, { passphrase: PASSPHRASE }).keys).toHaveLength(1);
+  });
+
   it('--encrypt seals a value even in an all-plaintext config', async () => {
     writeFixture([{ label: 'alpha', key: KEY_A }]);
 
@@ -504,6 +644,70 @@ describe('keys add|replace|enable|disable|rm', () => {
     expect(logs.join('\n')).toContain('requires a passphrase source');
     expect(logs.join('\n')).toContain('SAROS_PASSPHRASE');
     expect(logs.join('\n')).toContain('keys encrypt');
+  });
+
+  it('asks twice for a first TTY seal and refuses a mismatch', async () => {
+    writeFixture([{ label: 'alpha', key: KEY_A }]);
+    const before = sha256(configPath);
+    const input = tty();
+    const confirmPassphrase = vi.fn(async () => 'different-passphrase');
+
+    const pending = runKeysCommand(['add', 'gamma', '--no-probe', '--encrypt'], opts({
+      input,
+      output: new PassThrough(),
+      allowTty: true,
+      run: () => ({ ok: false, stdout: '', reason: 'not populated' }),
+      confirmPassphrase,
+    }));
+    input.write(`${KEY_NEW}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    input.write(`${PASSPHRASE}\n`);
+
+    expect(await pending).toBe(1);
+    expect(errors.join('\n')).toContain('do not match');
+    expect(confirmPassphrase).toHaveBeenCalledTimes(1);
+    expect(sha256(configPath)).toBe(before);
+    expect(existsSync(`${configPath}.backup`)).toBe(false);
+  });
+
+  it('seals a first TTY passphrase after confirmation and backs up the config', async () => {
+    writeFixture([{ label: 'alpha', key: KEY_A }]);
+    const original = readFileSync(configPath, 'utf-8');
+    const input = tty();
+    const confirmPassphrase = vi.fn(async () => PASSPHRASE);
+
+    const pending = runKeysCommand(['add', 'gamma', '--no-probe', '--encrypt'], opts({
+      input,
+      output: new PassThrough(),
+      allowTty: true,
+      run: () => ({ ok: false, stdout: '', reason: 'not populated' }),
+      confirmPassphrase,
+    }));
+    input.write(`${KEY_NEW}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    input.write(`${PASSPHRASE}\n`);
+
+    expect(await pending).toBe(0);
+    expect(confirmPassphrase).toHaveBeenCalledTimes(1);
+    const gamma = readKeys(configPath)[1];
+    expect(decryptValue(gamma.key as string, PASSPHRASE, 'gamma')).toEqual({
+      ok: true,
+      value: KEY_NEW,
+    });
+    expect(readFileSync(`${configPath}.backup`, 'utf-8')).toBe(original);
+  });
+
+  it('suppresses the first-seal backup with --no-backup on add', async () => {
+    writeFixture([{ label: 'alpha', key: KEY_A }]);
+
+    const code = await runKeysCommand(
+      ['add', 'gamma', '--key-stdin', '--no-probe', '--encrypt', '--no-backup'],
+      opts({ input: stdinLine(KEY_NEW), passphrase: PASSPHRASE }),
+    );
+
+    expect(code).toBe(0);
+    expect(existsSync(`${configPath}.backup`)).toBe(false);
+    expect(logs.join('\n')).toContain('No backup written');
   });
 
   it('uses SAROS_PASSPHRASE when the environment provides one', async () => {
@@ -613,6 +817,89 @@ describe('keys add|replace|enable|disable|rm', () => {
     expect(readKeys(configPath)).toEqual([]);
   });
 
+  it('refuses to remove the only node even when it is already disabled', async () => {
+    writeFixture([{ label: 'only', key: KEY_A, enabled: false }]);
+    const before = sha256(configPath);
+
+    expect(await runKeysCommand(['rm', 'only'], opts())).toBe(1);
+    expect(errors.join('\n')).toContain('no enabled API keys');
+    expect(sha256(configPath)).toBe(before);
+
+    logs.length = 0;
+    expect(await runKeysCommand(['disable', 'only'], opts())).toBe(0);
+    expect(logs.join('\n')).toContain('nothing to do');
+
+    expect(await runKeysCommand(['rm', 'only', '--force'], opts())).toBe(0);
+    expect(readKeys(configPath)).toEqual([]);
+  });
+
+  it('refuses to disable the only enabled key when every other key is disabled', async () => {
+    writeFixture([
+      { label: 'alpha', key: KEY_A },
+      { label: 'beta', key: KEY_B, enabled: false },
+    ]);
+    const before = sha256(configPath);
+
+    expect(await runKeysCommand(['disable', 'alpha'], opts())).toBe(1);
+    expect(errors.join('\n')).toContain('no enabled API keys');
+    expect(sha256(configPath)).toBe(before);
+
+    expect(await runKeysCommand(['rm', 'alpha'], opts())).toBe(1);
+    expect(errors.join('\n')).toContain('no enabled API keys');
+    expect(sha256(configPath)).toBe(before);
+  });
+
+  it('guards rm by the enabled keys that would remain, not by the node count', async () => {
+    writeFixture([
+      { label: 'alpha', key: KEY_A },
+      { label: 'beta', key: KEY_B, enabled: false },
+      { label: 'gamma', key: KEY_C, enabled: false },
+    ]);
+    const before = sha256(configPath);
+
+    expect(await runKeysCommand(['rm', 'alpha'], opts())).toBe(1);
+    expect(errors.join('\n')).toContain('no enabled API keys');
+    expect(sha256(configPath)).toBe(before);
+
+    // Removing a disabled node leaves the enabled alpha in place.
+    expect(await runKeysCommand(['rm', 'beta'], opts())).toBe(0);
+    expect(readKeys(configPath).map((entry) => entry.label)).toEqual(['alpha', 'gamma']);
+
+    expect(await runKeysCommand(['rm', 'alpha', '--force'], opts())).toBe(0);
+    expect(readKeys(configPath).map((entry) => entry.label)).toEqual(['gamma']);
+  });
+
+  it('disables or removes a key while another enabled key remains', async () => {
+    writeFixture([
+      { label: 'alpha', key: KEY_A },
+      { label: 'beta', key: KEY_B },
+      { label: 'gamma', key: KEY_C },
+    ]);
+
+    expect(await runKeysCommand(['disable', 'alpha'], opts())).toBe(0);
+    expect(readKeys(configPath)[0].enabled).toBe(false);
+
+    expect(await runKeysCommand(['rm', 'alpha'], opts())).toBe(0);
+    expect(readKeys(configPath).map((entry) => entry.label)).toEqual(['beta', 'gamma']);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves the config mode and writes the backup at 0600',
+    async () => {
+      writeFixture([
+        { label: 'alpha', key: KEY_A },
+        { label: 'beta', key: KEY_B },
+      ]);
+      chmodSync(configPath, 0o640);
+
+      expect(await runKeysCommand(['disable', 'beta'], opts())).toBe(0);
+      expect(statSync(configPath).mode & 0o777).toBe(0o640);
+
+      expect(await runKeysCommand(['rm', 'beta'], opts())).toBe(0);
+      expect(statSync(`${configPath}.backup`).mode & 0o777).toBe(0o600);
+    },
+  );
+
   // -------------------------------------------------------------------------
   // replace
   // -------------------------------------------------------------------------
@@ -669,7 +956,50 @@ describe('keys add|replace|enable|disable|rm', () => {
       ok: true,
       value: KEY_NEW,
     });
-    expect(sealed).toMatchObject({ provider: 'commandcode', enabled: false });
+    expect(sealed).toMatchObject({ provider: 'opencode-go', enabled: false });
+    expect(logs.join('\n')).toContain(
+      'former provider commandcode replaced by opencode-go, inferred from the key prefix',
+    );
+  });
+
+  it('repins a contradicting provider inferred from a definitive key prefix', async () => {
+    writeFixture([
+      { label: 'alpha', key: KEY_A, provider: 'opencode-go' },
+      { label: 'beta', key: KEY_B, provider: 'commandcode' },
+    ]);
+
+    const code = await runKeysCommand(
+      ['replace', 'alpha', '--key-stdin', '--no-probe'],
+      opts({ input: stdinLine(KEY_B) }),
+    );
+
+    expect(code).toBe(0);
+    expect(readKeys(configPath)[0]).toMatchObject({
+      key: KEY_B,
+      provider: 'commandcode',
+    });
+    expect(logs.join('\n')).toContain(
+      'former provider opencode-go replaced by commandcode, inferred from the key prefix',
+    );
+  });
+
+  it('keeps the existing provider for an ambiguous sk- replacement', async () => {
+    writeFixture([
+      { label: 'alpha', key: KEY_A, provider: 'commandcode' },
+      { label: 'beta', key: KEY_B, provider: 'commandcode' },
+    ]);
+
+    const code = await runKeysCommand(
+      ['replace', 'alpha', '--key-stdin', '--no-probe'],
+      opts({ input: stdinLine(KEY_AMBIGUOUS) }),
+    );
+
+    expect(code).toBe(0);
+    expect(readKeys(configPath)[0]).toMatchObject({
+      key: KEY_AMBIGUOUS,
+      provider: 'commandcode',
+    });
+    expect(logs.join('\n')).not.toContain('replaced by');
   });
 
   it('rejects a replace for an unknown label without writing', async () => {
@@ -792,15 +1122,21 @@ describe('keys add|replace|enable|disable|rm', () => {
       { label: 'alpha', key: KEY_A },
       { label: 'beta', key: KEY_B },
     ]);
+    const probed: number[] = [];
 
     const code = await runKeysCommand(['disable', 'beta'], {
       configPath,
       env: {},
       platform: 'linux',
       allowTty: false,
+      probeDaemon: async (port) => {
+        probed.push(port);
+        return { ok: false };
+      },
     });
 
     expect(code).toBe(0);
+    expect(probed).toEqual([45999]);
     expect(logs.join('\n')).not.toContain('saros-proxy restart');
   });
 
@@ -885,6 +1221,7 @@ describe('keys add|replace|enable|disable|rm', () => {
       { label: 'alpha', key: KEY_A },
       { label: 'beta', key: KEY_B },
     ]);
+    const originalArgv = [...process.argv];
     process.argv = ['node', 'saros-proxy', 'keys', 'disable', 'beta', '--config', configPath];
     try {
       expect(await runKeysCommand(['disable', 'beta'], {
@@ -894,9 +1231,23 @@ describe('keys add|replace|enable|disable|rm', () => {
         probeDaemon: async () => ({ ok: false }),
       })).toBe(0);
     } finally {
-      process.argv = ['node', 'saros-proxy'];
+      process.argv = originalArgv;
     }
     expect(readKeys(configPath)[1].enabled).toBe(false);
+  });
+
+  it('redacts a key pasted into --provider', async () => {
+    writeFixture([{ label: 'alpha', key: KEY_A }]);
+
+    const code = await runKeysCommand(
+      ['add', 'gamma', '--key-stdin', '--no-probe', '--provider', KEY_NEW],
+      opts({ input: stdinLine(KEY_C) }),
+    );
+
+    expect(code).toBe(1);
+    expect(errors.join('\n')).toContain('Unknown provider');
+    expect(errors.join('\n')).toContain('[redacted-key]');
+    expect(output()).not.toContain(KEY_NEW);
   });
 
   it('validates arguments and flags', async () => {

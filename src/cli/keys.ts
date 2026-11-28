@@ -12,8 +12,7 @@
 
 import {
   chmodSync,
-  constants,
-  copyFileSync,
+  chownSync,
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -21,6 +20,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -73,6 +73,8 @@ export interface KeysCommandOptions {
   identify?: (key: string) => Promise<KeyIdentification>;
   /** Injected daemon probe for tests; defaults to probeProxyHealth. */
   probeDaemon?: (port: number) => Promise<{ ok: boolean }>;
+  /** Injected second TTY passphrase prompt for tests; defaults to promptHidden. */
+  confirmPassphrase?: (question: string) => Promise<string | null>;
 }
 
 export interface KeyNode {
@@ -94,6 +96,12 @@ interface ParsedCommandArgs {
   provider?: string;
   flags: Set<string>;
   positionals: string[];
+}
+
+interface ProviderChoice {
+  provider: ProviderId;
+  /** Existing provider contradicted by a definitive prefix on the new key. */
+  repinnedFrom?: ProviderId;
 }
 
 interface SealPlan {
@@ -128,8 +136,16 @@ const KEY_BOOL_FLAGS: Record<string, true> = {
   '--force': true,
   '--no-backup': true,
 };
-const ADD_FLAGS = ['--config', '--provider', '--key-stdin', '--no-probe', '--plaintext', '--encrypt'];
-const REPLACE_FLAGS = [...ADD_FLAGS, '--no-backup'];
+const ADD_FLAGS = [
+  '--config',
+  '--provider',
+  '--key-stdin',
+  '--no-probe',
+  '--plaintext',
+  '--encrypt',
+  '--no-backup',
+];
+const REPLACE_FLAGS = [...ADD_FLAGS];
 const ENABLE_FLAGS = ['--config'];
 const DISABLE_FLAGS = ['--config', '--force'];
 const RM_FLAGS = ['--config', '--force', '--no-backup'];
@@ -176,7 +192,7 @@ export async function runKeysCommand(
 function keyUsage(): string {
   return [
     'Usage: saros-proxy keys encrypt [--config <path>] [--no-backup]',
-    '       saros-proxy keys add <label> [--provider <p>] [--key-stdin] [--no-probe] [--plaintext|--encrypt] [--config <path>]',
+    '       saros-proxy keys add <label> [--provider <p>] [--key-stdin] [--no-probe] [--plaintext|--encrypt] [--no-backup] [--config <path>]',
     '       saros-proxy keys replace <label> [--provider <p>] [--key-stdin] [--no-probe] [--plaintext|--encrypt] [--no-backup] [--config <path>]',
     '       saros-proxy keys disable <label> [--force] [--config <path>]',
     '       saros-proxy keys enable <label> [--config <path>]',
@@ -198,7 +214,7 @@ async function runAdd(args: string[], options: KeysCommandOptions): Promise<numb
   assertUniqueLabel(doc.keys, label);
 
   const secret = await acquireSecret(parsed, options);
-  const provider = await chooseProvider({
+  const chosen = await chooseProvider({
     secret,
     label,
     requested: explicitProvider(parsed.provider),
@@ -214,14 +230,17 @@ async function runAdd(args: string[], options: KeysCommandOptions): Promise<numb
   appendKeyNode(doc.document, doc.sequence, {
     label,
     key: sealValue(secret, label, plan),
-    provider,
+    provider: chosen.provider,
   });
-  persistDocument(doc, false);
+  const noBackup = backupSuppressed(parsed, options);
+  const backupPath = persistDocument(doc, plan.sealedByFlag && !noBackup);
 
   console.log(chalk.green(`✓ Added key "${safeLabel(label)}" to ${doc.requestedPath}.`));
-  printKeyDetails(secret, provider, plan);
+  printKeyDetails(secret, chosen.provider, plan);
   printSealFlagWarning(plan);
+  printLegacyWarning(plan);
   if (!plan.envelope) printPlaintextWarning(doc.requestedPath, plan);
+  if (plan.sealedByFlag) printBackup(backupPath, doc.configPath, noBackup);
   await printRestartHint(doc.document, options);
   return 0;
 }
@@ -233,7 +252,7 @@ async function runReplace(args: string[], options: KeysCommandOptions): Promise<
   const entry = requireKeyNode(doc.keys, label);
 
   const secret = await acquireSecret(parsed, options);
-  const provider = await chooseProvider({
+  const chosen = await chooseProvider({
     secret,
     label,
     requested: explicitProvider(parsed.provider),
@@ -247,13 +266,15 @@ async function runReplace(args: string[], options: KeysCommandOptions): Promise<
     encrypt: parsed.flags.has('--encrypt'),
     options,
   });
-  writeKeyNode(entry.node, sealValue(secret, label, plan), provider);
+  writeKeyNode(entry.node, sealValue(secret, label, plan), chosen.provider);
   const noBackup = backupSuppressed(parsed, options);
   const backupPath = persistDocument(doc, !noBackup);
 
   console.log(chalk.green(`✓ Replaced key "${safeLabel(label)}" in ${doc.requestedPath}.`));
-  printKeyDetails(secret, provider, plan);
+  printKeyDetails(secret, chosen.provider, plan);
+  printProviderRepinWarning(chosen);
   printSealFlagWarning(plan);
+  printLegacyWarning(plan);
   if (!plan.envelope) printPlaintextWarning(doc.requestedPath, plan);
   printBackup(backupPath, doc.configPath, noBackup);
   await printRestartHint(doc.document, options);
@@ -280,7 +301,7 @@ async function runToggle(
     return 0;
   }
   if (!enabled) {
-    assertLastEnabledKey(doc.keys, entry, 'Disabling', parsed.flags.has('--force'));
+    assertCanDisable(doc.keys, entry, parsed.flags.has('--force'));
   }
   setEnabledFlag(entry.node, enabled);
   persistDocument(doc, false);
@@ -297,7 +318,7 @@ async function runRemove(args: string[], options: KeysCommandOptions): Promise<n
   const label = labelFrom(parsed.positionals, 'rm');
   const doc = loadKeyDocument(requestedConfigPath(parsed, options), false);
   const entry = requireKeyNode(doc.keys, label);
-  assertLastEnabledKey(doc.keys, entry, 'Removing', parsed.flags.has('--force'));
+  assertCanRemove(doc.keys, entry, parsed.flags.has('--force'));
 
   const index = doc.sequence.items.indexOf(entry.node);
   doc.sequence.items.splice(index, 1);
@@ -404,7 +425,9 @@ function backupSuppressed(parsed: ParsedCommandArgs, options: KeysCommandOptions
 function explicitProvider(value: string | undefined): ProviderId | undefined {
   if (value === undefined) return undefined;
   if (value === 'opencode-go' || value === 'commandcode') return value;
-  throw new KeysCommandError(`Unknown provider "${value}" — use opencode-go or commandcode.`);
+  throw new KeysCommandError(
+    `Unknown provider "${redactSecrets(value)}" — use opencode-go or commandcode.`,
+  );
 }
 
 function nodeProvider(node: YAMLMap): ProviderId | undefined {
@@ -456,16 +479,35 @@ async function chooseProvider(choice: {
   existing?: ProviderId;
   noProbe: boolean;
   options: KeysCommandOptions;
-}): Promise<ProviderId> {
-  if (choice.requested) return choice.requested;
-  if (choice.existing) return choice.existing;
-  if (choice.noProbe) return inferProvider({ label: choice.label, key: choice.secret });
+}): Promise<ProviderChoice> {
+  if (choice.requested) return { provider: choice.requested };
+  const fromPrefix = definitivePrefixProvider(choice.secret);
+  if (choice.existing) {
+    if (fromPrefix === undefined || fromPrefix === choice.existing) {
+      return { provider: choice.existing };
+    }
+    return { provider: fromPrefix, repinnedFrom: choice.existing };
+  }
+  if (choice.noProbe) {
+    return { provider: inferProvider({ label: choice.label, key: choice.secret }) };
+  }
   const identification = await identifySafely(choice.secret, choice.options);
-  if (identification.provider) return identification.provider;
+  if (identification.provider) return { provider: identification.provider };
   throw new KeysCommandError(
     `Could not identify the provider for "${safeLabel(choice.label)}" (${identification.confidence}) — nothing was written. ` +
       'Pass --provider opencode-go|commandcode, or --no-probe to accept the prefix inference.',
   );
+}
+
+/**
+ * `oc_sk_` and `user_` are minted by one provider each, so the prefix is
+ * authoritative even when the node carries another provider. `sk-` is shared
+ * between providers and must not override the configured routing.
+ */
+function definitivePrefixProvider(secret: string): ProviderId | undefined {
+  if (secret.startsWith('oc_sk_')) return 'opencode-go';
+  if (secret.startsWith('user_')) return 'commandcode';
+  return undefined;
 }
 
 async function identifySafely(
@@ -512,15 +554,36 @@ async function planSeal(params: {
       `No passphrase source available.\n${NO_SOURCE_MESSAGE}\nAttempts:\n${formatAttempts(resolved.attempts)}`,
     );
   }
+  const sealedByFlag = !hasEnvelopeValue;
+  if (sealedByFlag && resolved.source === 'tty') {
+    await confirmTtyPassphrase(resolved.value, params.options);
+  }
   assertPassphraseOpensKeys(hasEnvelopeValue, params.keys, resolved.value);
   return {
     envelope,
     passphrase: resolved.value,
     source: resolved.source,
     downgrade: false,
-    sealedByFlag: !hasEnvelopeValue,
+    sealedByFlag,
     legacy,
   };
+}
+
+/**
+ * A typo in the first TTY passphrase would seal a value no later boot can
+ * open, and the daemon has no terminal to prompt for a retry.
+ */
+async function confirmTtyPassphrase(
+  passphrase: string,
+  options: KeysCommandOptions,
+): Promise<void> {
+  const prompt =
+    options.confirmPassphrase ??
+    ((question: string) =>
+      promptHidden({ input: options.input, output: options.output, question }));
+  const again = await prompt('Confirm passphrase: ');
+  if (again === passphrase) return;
+  throw new KeysCommandError('The passphrases do not match — nothing was written.');
 }
 
 /**
@@ -535,7 +598,13 @@ function assertPassphraseOpensKeys(
 ): void {
   if (!hasEnvelopeValue) return;
   const sealed = keys.find((entry) => isEnvelope(entry.key)) as KeyNode;
-  if (decryptValue(sealed.key, passphrase, sealed.label).ok) return;
+  const opened = decryptValue(sealed.key, passphrase, sealed.label);
+  if (opened.ok) return;
+  if (opened.error.code === 'corrupt' || opened.error.code === 'unsupported-version') {
+    throw new KeysCommandError(
+      `The envelope for "${safeLabel(sealed.label)}" is damaged (${opened.error.code}) — it cannot be opened with any passphrase. Nothing was written.`,
+    );
+  }
   throw new KeysCommandError(
     'The passphrase does not open the keys already in this config — nothing was written. ' +
       'Check SAROS_PASSPHRASE or run `saros-proxy secret status`.',
@@ -607,7 +676,18 @@ function writeKeyNode(node: YAMLMap, key: string, provider: ProviderId): void {
 }
 
 function requireKeyNode(keys: KeyNode[], label: string): KeyNode {
-  const entry = findKeyNode(keys, label);
+  const matches = keys.filter((entry) => entry.label === label);
+  if (matches.length > 1) {
+    const indices = keys
+      .map((entry, index) => (entry.label === label ? `keys[${index}]` : null))
+      .filter((value): value is string => value !== null)
+      .join(', ');
+    const occurrence = matches.length === 2 ? 'twice' : `${matches.length} times`;
+    throw new KeysCommandError(
+      `"${safeLabel(label)}" appears ${occurrence} (${indices}) — fix the config by hand before removing or disabling it`,
+    );
+  }
+  const entry = matches[0];
   if (entry === undefined) {
     throw new KeysCommandError(
       `No key labelled "${safeLabel(label)}". Run \`saros-proxy\` to list the configured labels.`,
@@ -616,17 +696,25 @@ function requireKeyNode(keys: KeyNode[], label: string): KeyNode {
   return entry;
 }
 
-function assertLastEnabledKey(
-  keys: KeyNode[],
-  entry: KeyNode,
-  action: string,
-  force: boolean,
-): void {
-  if (force || !keyEnabled(entry.node) || enabledKeyCount(keys) > 1) return;
-  throw new KeysCommandError(
+function lastKeyError(entry: KeyNode, action: string): KeysCommandError {
+  return new KeysCommandError(
     `${action} "${safeLabel(entry.label)}" would leave no enabled API keys — the next boot would fail with ` +
       '"No valid API keys configured". Re-run with --force to do it anyway.',
   );
+}
+
+/** Removing the last enabled key leaves the pool unusable, whatever nodes remain. */
+function assertCanRemove(keys: KeyNode[], entry: KeyNode, force: boolean): void {
+  if (force) return;
+  const remaining = enabledKeyCount(keys) - (keyEnabled(entry.node) ? 1 : 0);
+  if (remaining > 0) return;
+  throw lastKeyError(entry, 'Removing');
+}
+
+/** Disabling the only enabled key leaves the pool unusable even with nodes left. */
+function assertCanDisable(keys: KeyNode[], entry: KeyNode, force: boolean): void {
+  if (force || !keyEnabled(entry.node) || enabledKeyCount(keys) > 1) return;
+  throw lastKeyError(entry, 'Disabling');
 }
 
 function persistDocument(doc: KeyDocument, backup: boolean): string | null {
@@ -682,6 +770,24 @@ function printSealFlagWarning(plan: SealPlan): void {
   );
 }
 
+function printProviderRepinWarning(choice: ProviderChoice): void {
+  if (choice.repinnedFrom === undefined) return;
+  console.log(
+    chalk.yellow(
+      `  Provider: former provider ${choice.repinnedFrom} replaced by ${choice.provider}, inferred from the key prefix.`,
+    ),
+  );
+}
+
+function printLegacyWarning(plan: SealPlan): void {
+  if (!plan.legacy) return;
+  console.log(
+    chalk.yellow(
+      '  This config also has legacy enc:scrypt keys, which still need OPENCODE_GO_ENCRYPTION_KEY.',
+    ),
+  );
+}
+
 function printPlaintextWarning(configPath: string, plan: SealPlan): void {
   console.log(chalk.yellow(`  Warning: the key was written in plaintext to ${configPath}.`));
   if (plan.downgrade) {
@@ -694,13 +800,6 @@ function printPlaintextWarning(configPath: string, plan: SealPlan): void {
     console.log(
       chalk.yellow(
         '  The proxy warns with security.plaintext-keys at boot. Run `saros-proxy keys encrypt` to seal every key.',
-      ),
-    );
-  }
-  if (plan.legacy) {
-    console.log(
-      chalk.yellow(
-        '  This config also has legacy enc:scrypt keys, which still need OPENCODE_GO_ENCRYPTION_KEY.',
       ),
     );
   }
@@ -758,13 +857,14 @@ function collectKeys(sequence: unknown): KeyNode[] {
 }
 
 /**
- * Copy the plaintext config once, refusing to follow a pre-created symlink at
- * the backup path (COPYFILE_EXCL fails with EEXIST instead of writing through).
+ * Copy the config once, refusing to follow a pre-created symlink at the backup
+ * path (`wx` fails with EEXIST instead of writing through). The mode is set at
+ * creation, so the copy never exists with wider permissions.
  */
 function backupConfig(configPath: string): string | null {
   const backupPath = `${configPath}.backup`;
   try {
-    copyFileSync(configPath, backupPath, constants.COPYFILE_EXCL);
+    writeFileSync(backupPath, readFileSync(configPath), { flag: 'wx', mode: 0o600 });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     if (!lstatSync(backupPath).isFile()) {
@@ -774,20 +874,25 @@ function backupConfig(configPath: string): string | null {
     }
     return null;
   }
-  chmodSync(backupPath, 0o600);
   return backupPath;
 }
 
 /**
  * Write through an unpredictable temp file created inside a fresh private
  * directory, opened with `wx` so an existing path can never capture the
- * plaintext. Renaming over the real target keeps symlinked configs intact.
+ * plaintext. Renaming over the real target keeps symlinked configs intact and
+ * the target's mode/owner, so a root-run edit does not lock the daemon out.
  */
 function writeConfig(configPath: string, content: string): void {
+  const target = statSync(configPath);
   const directory = mkdtempSync(join(dirname(configPath), `.${basename(configPath)}.tmp-`));
   const temporary = join(directory, basename(configPath));
   try {
     writeFileSync(temporary, content, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+    chmodSync(temporary, target.mode & 0o777);
+    if (process.getuid?.() === 0) {
+      chownSync(temporary, target.uid, target.gid);
+    }
     renameSync(temporary, configPath);
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -865,6 +970,17 @@ export async function encryptConfigFile(options: KeysCommandOptions = {}): Promi
         NO_SOURCE_MESSAGE +
         `\nAttempts:\n${formatAttempts(resolved.attempts)}`,
     );
+    return 1;
+  }
+
+  const hasEnvelopeValue = keys.some((entry) => isEnvelope(entry.key));
+  try {
+    if (!hasEnvelopeValue && resolved.source === 'tty') {
+      await confirmTtyPassphrase(resolved.value, options);
+    }
+    assertPassphraseOpensKeys(hasEnvelopeValue, keys, resolved.value);
+  } catch (err) {
+    console.error(chalk.red(`✗ ${redactErrorMessage(err)}`));
     return 1;
   }
 
