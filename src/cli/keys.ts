@@ -99,6 +99,7 @@ interface ParsedCommandArgs {
 }
 
 interface ProviderChoice {
+  label: string;
   provider: ProviderId;
   /** Existing provider contradicted by a definitive prefix on the new key. */
   repinnedFrom?: ProviderId;
@@ -497,19 +498,28 @@ async function chooseProvider(choice: {
         `--provider ${choice.requested} contradicts the key prefix (${fromPrefix.prefix} → ${fromPrefix.provider}). Drop --provider or use the matching key.`,
       );
     }
-    return { provider: choice.requested };
+    return { label: choice.label, provider: choice.requested };
   }
   if (choice.existing) {
     if (fromPrefix === undefined || fromPrefix.provider === choice.existing) {
-      return { provider: choice.existing };
+      return { label: choice.label, provider: choice.existing };
     }
-    return { provider: fromPrefix.provider, repinnedFrom: choice.existing };
+    return {
+      label: choice.label,
+      provider: fromPrefix.provider,
+      repinnedFrom: choice.existing,
+    };
   }
   if (choice.noProbe) {
-    return { provider: inferProvider({ label: choice.label, key: choice.secret }) };
+    return {
+      label: choice.label,
+      provider: inferProvider({ label: choice.label, key: choice.secret }),
+    };
   }
   const identification = await identifySafely(choice.secret, choice.options);
-  if (identification.provider) return { provider: identification.provider };
+  if (identification.provider) {
+    return { label: choice.label, provider: identification.provider };
+  }
   throw new KeysCommandError(
     `Could not identify the provider for "${safeLabel(choice.label)}" (${identification.confidence}) — nothing was written. ` +
       'Pass --provider opencode-go|commandcode, or --no-probe to accept the prefix inference.',
@@ -789,7 +799,7 @@ function printProviderRepinWarning(choice: ProviderChoice): void {
   if (choice.repinnedFrom === undefined) return;
   console.log(
     chalk.yellow(
-      `  Provider: former provider ${choice.repinnedFrom} replaced by ${choice.provider}, inferred from the key prefix.`,
+      `  Provider "${safeLabel(choice.label)}": former provider ${choice.repinnedFrom} replaced by ${choice.provider}, inferred from the key prefix.`,
     ),
   );
 }
@@ -859,16 +869,20 @@ function configuredPort(document: Document): number {
  * `keys encrypt` hides the prefix, so the provider the prefix proves must be
  * persisted. An explicit `sk-` provider stays as configured.
  */
-function alignProviderBeforeEncrypt(entry: KeyNode): void {
+function alignProviderBeforeEncrypt(entry: KeyNode): ProviderChoice | undefined {
   const stored = nodeProvider(entry.node);
   const fromPrefix = definitivePrefix(entry.key);
   if (stored === undefined) {
     entry.node.set('provider', inferProvider({ label: entry.label, key: entry.key }));
-    return;
+    return undefined;
   }
-  if (fromPrefix === undefined || fromPrefix.provider === stored) return;
+  if (fromPrefix === undefined || fromPrefix.provider === stored) return undefined;
   entry.node.set('provider', fromPrefix.provider);
-  printProviderRepinWarning({ provider: fromPrefix.provider, repinnedFrom: stored });
+  return {
+    label: entry.label,
+    provider: fromPrefix.provider,
+    repinnedFrom: stored,
+  };
 }
 
 function collectKeys(sequence: unknown): KeyNode[] {
@@ -1015,8 +1029,10 @@ export async function encryptConfigFile(options: KeysCommandOptions = {}): Promi
     return 1;
   }
 
+  const repins: ProviderChoice[] = [];
   for (const entry of plaintext) {
-    alignProviderBeforeEncrypt(entry);
+    const repin = alignProviderBeforeEncrypt(entry);
+    if (repin !== undefined) repins.push(repin);
     entry.node.set('key', encryptValue(entry.key, resolved.value, entry.label));
   }
 
@@ -1034,6 +1050,7 @@ export async function encryptConfigFile(options: KeysCommandOptions = {}): Promi
   console.log(
     chalk.green(`✓ Encrypted ${plaintext.length} key(s) in ${requestedPath}.`),
   );
+  for (const repin of repins) printProviderRepinWarning(repin);
   if (options.noBackup === true) {
     console.log(chalk.dim('  No backup written (--no-backup); the old plaintext file is gone.'));
   } else if (backupPath) {

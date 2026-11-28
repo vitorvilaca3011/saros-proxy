@@ -9,10 +9,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -73,6 +76,24 @@ function readKeys(path: string): Array<Record<string, unknown>> {
 
 function sha256(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+interface BackupSnapshot {
+  content: string;
+  mode: number;
+}
+
+/** One open fd for metadata and content, so the path is resolved once. */
+function readBackup(path: string): BackupSnapshot {
+  const fd = openSync(path, 'r');
+  try {
+    return {
+      content: readFileSync(fd, 'utf-8'),
+      mode: fstatSync(fd).mode & 0o777,
+    };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function tty(): PassThrough {
@@ -574,25 +595,54 @@ describe('keys add|replace|enable|disable|rm', () => {
     expect(sha256(configPath)).toBe(before);
 
     expect(await encryptConfigFile({ configPath, passphrase: PASSPHRASE })).toBe(0);
+    const stored = readKeys(configPath);
+    expect(stored.every((entry) => isEnvelope(entry.key))).toBe(true);
     const loaded = loadConfig(configPath, { passphrase: PASSPHRASE });
     expect(loaded.keys.map((entry) => entry.key).sort()).toEqual([KEY_A, KEY_B].sort());
   });
 
-  it('repins a contradicting provider during keys encrypt', async () => {
+  it('repins each contradicting provider during keys encrypt, naming the node', async () => {
     writeFileSync(
       configPath,
-      fixtureYaml([{ label: 'plain', key: KEY_B, provider: 'opencode-go' }]),
+      fixtureYaml([
+        { label: 'first', key: KEY_B, provider: 'opencode-go' },
+        { label: 'second', key: KEY_B, provider: 'opencode-go' },
+      ]),
       'utf-8',
     );
 
     expect(await encryptConfigFile({ configPath, passphrase: PASSPHRASE })).toBe(0);
-    expect(readKeys(configPath)[0]).toMatchObject({
-      provider: 'commandcode',
-    });
-    expect(logs.join('\n')).toContain(
-      'former provider opencode-go replaced by commandcode, inferred from the key prefix',
+    expect(readKeys(configPath).map((entry) => entry.provider)).toEqual([
+      'commandcode',
+      'commandcode',
+    ]);
+    const warnings = logs.filter((line) =>
+      line.includes('former provider opencode-go replaced by commandcode, inferred from the key prefix'),
     );
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain('"first"');
+    expect(warnings[1]).toContain('"second"');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not claim a repin when keys encrypt cannot write',
+    async () => {
+      writeFileSync(
+        configPath,
+        fixtureYaml([{ label: 'plain', key: KEY_B, provider: 'opencode-go' }]),
+        'utf-8',
+      );
+      const victim = join(tempDir, 'victim.txt');
+      writeFileSync(victim, 'do-not-touch', 'utf-8');
+      symlinkSync(victim, `${configPath}.backup`);
+      const before = sha256(configPath);
+
+      expect(await encryptConfigFile({ configPath, passphrase: PASSPHRASE })).toBe(1);
+      expect(sha256(configPath)).toBe(before);
+      expect(logs.join('\n')).not.toContain('former provider');
+      expect(readFileSync(victim, 'utf-8')).toBe('do-not-touch');
+    },
+  );
 
   it('asks twice for the first TTY passphrase in keys encrypt', async () => {
     writeFixture([{ label: 'alpha', key: KEY_A }]);
@@ -812,15 +862,16 @@ describe('keys add|replace|enable|disable|rm', () => {
     expect(await runKeysCommand(['rm', 'beta'], opts())).toBe(0);
     expect(readKeys(configPath).map((entry) => entry.label)).toEqual(['alpha', 'gamma']);
     const backupPath = `${configPath}.backup`;
-    expect(readFileSync(backupPath, 'utf-8')).toBe(original);
-    expect(statSync(backupPath).mode & 0o777).toBe(0o600);
+    const firstBackup = readBackup(backupPath);
+    expect(firstBackup.content).toBe(original);
+    expect(firstBackup.mode).toBe(0o600);
     expect(logs.join('\n')).toContain('Removed key "beta"');
 
     expect(await runKeysCommand(['rm', 'alpha'], opts())).toBe(0);
-    expect(readFileSync(backupPath, 'utf-8')).toBe(original);
+    expect(readBackup(backupPath).content).toBe(original);
 
     expect(await runKeysCommand(['rm', 'gamma', '--no-backup', '--force'], opts())).toBe(0);
-    expect(readFileSync(backupPath, 'utf-8')).toBe(original);
+    expect(readBackup(backupPath).content).toBe(original);
     expect(readKeys(configPath)).toEqual([]);
     expect(logs.join('\n')).toContain('No backup written');
   });
@@ -1041,6 +1092,23 @@ describe('keys add|replace|enable|disable|rm', () => {
     expect(code).toBe(1);
     expect(errors.join('\n')).toContain(
       '--provider commandcode contradicts the key prefix (oc_sk_ → opencode-go). Drop --provider or use the matching key.',
+    );
+    expect(sha256(configPath)).toBe(before);
+    expect(output()).not.toContain(KEY_NEW);
+  });
+
+  it('refuses --provider that contradicts an added key prefix', async () => {
+    writeFixture([{ label: 'alpha', key: KEY_A }]);
+    const before = sha256(configPath);
+
+    const code = await runKeysCommand(
+      ['add', 'gamma', '--key-stdin', '--no-probe', '--provider', 'commandcode'],
+      opts({ input: stdinLine(KEY_NEW) }),
+    );
+
+    expect(code).toBe(1);
+    expect(errors.join('\n')).toContain(
+      '--provider commandcode contradicts the key prefix (oc_sk_ → opencode-go)',
     );
     expect(sha256(configPath)).toBe(before);
     expect(output()).not.toContain(KEY_NEW);
