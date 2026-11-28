@@ -313,16 +313,19 @@ describe('keys add|replace|enable|disable|rm', () => {
     expect(readKeys(configPath)[1]).toMatchObject({ key: KEY_NEW });
   });
 
-  it('honours --provider over prefix inference', async () => {
+  it('honours --provider for an ambiguous prefix', async () => {
     writeFixture([{ label: 'alpha', key: KEY_A }]);
 
     const code = await runKeysCommand(
       ['add', 'gamma', '--key-stdin', '--no-probe', '--provider', 'commandcode'],
-      opts({ input: stdinLine(KEY_NEW) }),
+      opts({ input: stdinLine(KEY_AMBIGUOUS) }),
     );
 
     expect(code).toBe(0);
-    expect(readKeys(configPath)[1]).toMatchObject({ provider: 'commandcode' });
+    expect(readKeys(configPath)[1]).toMatchObject({
+      key: KEY_AMBIGUOUS,
+      provider: 'commandcode',
+    });
   });
 
   it('identifies the provider through the smoke-test path', async () => {
@@ -575,6 +578,22 @@ describe('keys add|replace|enable|disable|rm', () => {
     expect(loaded.keys.map((entry) => entry.key).sort()).toEqual([KEY_A, KEY_B].sort());
   });
 
+  it('repins a contradicting provider during keys encrypt', async () => {
+    writeFileSync(
+      configPath,
+      fixtureYaml([{ label: 'plain', key: KEY_B, provider: 'opencode-go' }]),
+      'utf-8',
+    );
+
+    expect(await encryptConfigFile({ configPath, passphrase: PASSPHRASE })).toBe(0);
+    expect(readKeys(configPath)[0]).toMatchObject({
+      provider: 'commandcode',
+    });
+    expect(logs.join('\n')).toContain(
+      'former provider opencode-go replaced by commandcode, inferred from the key prefix',
+    );
+  });
+
   it('asks twice for the first TTY passphrase in keys encrypt', async () => {
     writeFixture([{ label: 'alpha', key: KEY_A }]);
     const before = sha256(configPath);
@@ -707,6 +726,7 @@ describe('keys add|replace|enable|disable|rm', () => {
 
     expect(code).toBe(0);
     expect(existsSync(`${configPath}.backup`)).toBe(false);
+    expect(isEnvelope(readKeys(configPath)[1].key as string)).toBe(true);
     expect(logs.join('\n')).toContain('No backup written');
   });
 
@@ -1002,6 +1022,30 @@ describe('keys add|replace|enable|disable|rm', () => {
     expect(logs.join('\n')).not.toContain('replaced by');
   });
 
+  it('refuses --provider that contradicts a definitive key prefix', async () => {
+    writeFixture([
+      { label: 'alpha', key: KEY_A, provider: 'opencode-go' },
+      { label: 'beta', key: KEY_B, provider: 'commandcode' },
+    ]);
+    const before = sha256(configPath);
+
+    const code = await runKeysCommand(
+      [
+        'replace', 'alpha',
+        '--key-stdin', '--no-probe',
+        '--provider', 'commandcode',
+      ],
+      opts({ input: stdinLine(KEY_NEW) }),
+    );
+
+    expect(code).toBe(1);
+    expect(errors.join('\n')).toContain(
+      '--provider commandcode contradicts the key prefix (oc_sk_ → opencode-go). Drop --provider or use the matching key.',
+    );
+    expect(sha256(configPath)).toBe(before);
+    expect(output()).not.toContain(KEY_NEW);
+  });
+
   it('rejects a replace for an unknown label without writing', async () => {
     writeFixture([{ label: 'alpha', key: KEY_A }]);
     const before = sha256(configPath);
@@ -1105,6 +1149,7 @@ describe('keys add|replace|enable|disable|rm', () => {
         { label: 'beta', key: KEY_B },
       ]);
       const victim = join(tempDir, 'victim.txt');
+      writeFileSync(victim, 'do-not-touch', 'utf-8');
       symlinkSync(victim, `${configPath}.backup`);
       const before = sha256(configPath);
 
@@ -1113,7 +1158,7 @@ describe('keys add|replace|enable|disable|rm', () => {
       expect(code).toBe(1);
       expect(errors.join('\n')).toContain('not a regular file');
       expect(sha256(configPath)).toBe(before);
-      expect(existsSync(victim)).toBe(false);
+      expect(readFileSync(victim, 'utf-8')).toBe('do-not-touch');
     },
   );
 
@@ -1233,6 +1278,7 @@ describe('keys add|replace|enable|disable|rm', () => {
     } finally {
       process.argv = originalArgv;
     }
+    expect(process.argv).toEqual(originalArgv);
     expect(readKeys(configPath)[1].enabled).toBe(false);
   });
 

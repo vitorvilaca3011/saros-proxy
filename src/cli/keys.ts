@@ -104,6 +104,16 @@ interface ProviderChoice {
   repinnedFrom?: ProviderId;
 }
 
+interface DefinitivePrefix {
+  prefix: string;
+  provider: ProviderId;
+}
+
+const DEFINITIVE_PREFIXES: readonly DefinitivePrefix[] = [
+  { prefix: 'oc_sk_', provider: 'opencode-go' },
+  { prefix: 'user_', provider: 'commandcode' },
+];
+
 interface SealPlan {
   envelope: boolean;
   passphrase: string;
@@ -480,13 +490,20 @@ async function chooseProvider(choice: {
   noProbe: boolean;
   options: KeysCommandOptions;
 }): Promise<ProviderChoice> {
-  if (choice.requested) return { provider: choice.requested };
-  const fromPrefix = definitivePrefixProvider(choice.secret);
+  const fromPrefix = definitivePrefix(choice.secret);
+  if (choice.requested) {
+    if (fromPrefix !== undefined && fromPrefix.provider !== choice.requested) {
+      throw new KeysCommandError(
+        `--provider ${choice.requested} contradicts the key prefix (${fromPrefix.prefix} → ${fromPrefix.provider}). Drop --provider or use the matching key.`,
+      );
+    }
+    return { provider: choice.requested };
+  }
   if (choice.existing) {
-    if (fromPrefix === undefined || fromPrefix === choice.existing) {
+    if (fromPrefix === undefined || fromPrefix.provider === choice.existing) {
       return { provider: choice.existing };
     }
-    return { provider: fromPrefix, repinnedFrom: choice.existing };
+    return { provider: fromPrefix.provider, repinnedFrom: choice.existing };
   }
   if (choice.noProbe) {
     return { provider: inferProvider({ label: choice.label, key: choice.secret }) };
@@ -504,10 +521,8 @@ async function chooseProvider(choice: {
  * authoritative even when the node carries another provider. `sk-` is shared
  * between providers and must not override the configured routing.
  */
-function definitivePrefixProvider(secret: string): ProviderId | undefined {
-  if (secret.startsWith('oc_sk_')) return 'opencode-go';
-  if (secret.startsWith('user_')) return 'commandcode';
-  return undefined;
+function definitivePrefix(secret: string): DefinitivePrefix | undefined {
+  return DEFINITIVE_PREFIXES.find((entry) => secret.startsWith(entry.prefix));
 }
 
 async function identifySafely(
@@ -840,6 +855,22 @@ function configuredPort(document: Document): number {
 // Existing `keys encrypt` implementation
 // ---------------------------------------------------------------------------
 
+/**
+ * `keys encrypt` hides the prefix, so the provider the prefix proves must be
+ * persisted. An explicit `sk-` provider stays as configured.
+ */
+function alignProviderBeforeEncrypt(entry: KeyNode): void {
+  const stored = nodeProvider(entry.node);
+  const fromPrefix = definitivePrefix(entry.key);
+  if (stored === undefined) {
+    entry.node.set('provider', inferProvider({ label: entry.label, key: entry.key }));
+    return;
+  }
+  if (fromPrefix === undefined || fromPrefix.provider === stored) return;
+  entry.node.set('provider', fromPrefix.provider);
+  printProviderRepinWarning({ provider: fromPrefix.provider, repinnedFrom: stored });
+}
+
 function collectKeys(sequence: unknown): KeyNode[] {
   if (!isSeq(sequence)) throw new KeysCommandError('config.yaml has no "keys" list');
   return sequence.items.map((item, index) => {
@@ -985,9 +1016,7 @@ export async function encryptConfigFile(options: KeysCommandOptions = {}): Promi
   }
 
   for (const entry of plaintext) {
-    if (entry.node.get('provider') === undefined) {
-      entry.node.set('provider', inferProvider({ label: entry.label, key: entry.key }));
-    }
+    alignProviderBeforeEncrypt(entry);
     entry.node.set('key', encryptValue(entry.key, resolved.value, entry.label));
   }
 

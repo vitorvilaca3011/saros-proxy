@@ -26,10 +26,10 @@ Commands:
   secret status                              Show which passphrase source would be used
   keys encrypt [--config <path>] [--no-backup]  Encrypt plaintext keys (backup is plaintext; --no-backup skips it)
   keys add <label> [--provider <p>] [--key-stdin] [--no-probe] [--plaintext|--encrypt] [--no-backup] [--config <path>]  Append a key (sealed when the config is encrypted)
-  keys replace <label> [--provider <p>] [--key-stdin] [--no-probe] [--plaintext|--encrypt] [--no-backup] [--config <path>]  Rotate a key in place, keeping enabled/provider
+  keys replace <label> [--provider <p>] [--key-stdin] [--no-probe] [--plaintext|--encrypt] [--no-backup] [--config <path>]  Rotate a key in place (enabled kept; provider follows a definitive prefix or --provider)
   keys disable <label> [--force] [--config <path>]  Toggle "enabled" without decrypting or backing up
   keys enable <label> [--config <path>]      Re-enable a retired key
-  keys rm <label> [--force] [--no-backup]    Delete a key (backup once; --force ignores the last-key guard)
+  keys rm <label> [--force] [--no-backup] [--config <path>]  Delete a key (backup once; --force ignores the last-key guard)
   autostart install [--method <method>]      Install autostart
   autostart uninstall [--method <method>]    Uninstall autostart
   autostart status [--method <method>]       Check autostart status
