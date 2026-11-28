@@ -47,6 +47,8 @@ const PACKAGE_VERSION = (
 
 const KEY_LABEL = 'life-a';
 const API_KEY = 'oc_sk_lifecycle_e2e_key_0001';
+const SECOND_KEY_LABEL = 'life-b';
+const SECOND_API_KEY = 'oc_sk_lifecycle_e2e_key_0002';
 const MOCK_REPLY = 'hello from the lifecycle mock upstream';
 
 // ---------------------------------------------------------------------------
@@ -275,32 +277,34 @@ function runCli(
   c: LifecycleCase,
   args: string[],
   timeoutMs = 90_000,
+  stdin?: string,
 ): Promise<CliResult> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [BINARY, ...args], {
-      cwd: REPO_ROOT,
-      env: c.env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-    child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
-    child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killProcessTree(child);
-    }, timeoutMs);
-    child.once('error', (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.once('close', (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr, timedOut });
-    });
+  const { promise, resolve, reject } = Promise.withResolvers<CliResult>();
+  const child = spawn(process.execPath, [BINARY, ...args], {
+    cwd: REPO_ROOT,
+    env: c.env,
+    stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+    windowsHide: true,
   });
+  let stdout = '';
+  let stderr = '';
+  let timedOut = false;
+  if (stdin !== undefined) child.stdin?.end(stdin);
+  child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
+  child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    killProcessTree(child);
+  }, timeoutMs);
+  child.once('error', (err) => {
+    clearTimeout(timer);
+    reject(err);
+  });
+  child.once('close', (code) => {
+    clearTimeout(timer);
+    resolve({ code, stdout, stderr, timedOut });
+  });
+  return promise;
 }
 
 async function fetchHealth(port: number): Promise<Record<string, unknown> | null> {
@@ -549,6 +553,40 @@ describe('daemon lifecycle e2e (real binary)', () => {
       expect(started.health.status).toBe('ok');
       expect(started.health.version).toBe(PACKAGE_VERSION);
       expect(started.health.keyCount).toBe(1);
+    } finally {
+      await cleanupCase(c);
+    }
+  });
+
+  it('keys add persists a key the restarted daemon reads', async () => {
+    const c = await createCase(upstream.port);
+    try {
+      const started = await startDaemon(c);
+      expect(started.health.keyCount).toBe(1);
+
+      const add = await runCli(
+        c,
+        [
+          'keys', 'add', SECOND_KEY_LABEL,
+          '--key-stdin', '--no-probe',
+          '--config', join(c.stateDir, 'config.yaml'),
+        ],
+        90_000,
+        `${SECOND_API_KEY}\n`,
+      );
+      expect(add.code, diagnostics(c, add)).toBe(0);
+      expect(add.stdout).toContain(`Added key "${SECOND_KEY_LABEL}"`);
+      expect(`${add.stdout}${add.stderr}`).not.toContain(SECOND_API_KEY);
+
+      const restart = await runCli(c, ['restart'], 120_000);
+      expect(restart.code, diagnostics(c, restart)).toBe(0);
+      const match = restart.stdout.match(/Proxy started \(PID (\d+)\) on port (\d+)/);
+      expect(match, diagnostics(c, restart)).not.toBeNull();
+      c.lastPid = Number(match![1]);
+
+      const health = await pollHealth(c.port, 15_000);
+      expect(health, diagnostics(c, restart)).not.toBeNull();
+      expect(health!.keyCount).toBe(2);
     } finally {
       await cleanupCase(c);
     }

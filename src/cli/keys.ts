@@ -1,9 +1,13 @@
 /**
- * keys.ts — `saros-proxy keys encrypt`.
+ * keys.ts — `saros-proxy keys encrypt|add|replace|enable|disable|rm`.
  *
- * Rewrites plaintext credentials in config.yaml as `enc:v1:` envelopes,
- * preserving comments and every unrelated field. The previous file is copied
- * to `<config>.backup` once; a second run is a no-op (idempotent).
+ * Every subcommand rewrites config.yaml in place through `parseDocument`, so
+ * comments and key order survive. The write path is always a fresh private
+ * temp file renamed over the real target (symlinked dotfiles keep the link).
+ *
+ * Key material never comes from argv: `--key-stdin` reads the first stdin
+ * line, otherwise a hidden TTY prompt asks for it. A key passed positionally
+ * is a usage error. Output is always masked.
  */
 
 import {
@@ -22,19 +26,36 @@ import {
 import { basename, dirname, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import chalk from 'chalk';
-import { isMap, isSeq, parseDocument, type YAMLMap } from 'yaml';
+import {
+  isMap,
+  isSeq,
+  parseDocument,
+  type Document,
+  type YAMLMap,
+  type YAMLSeq,
+} from 'yaml';
 import { resolveConfigPath } from '../config.js';
-import { redactErrorMessage } from '../log-redact.js';
+import { DEFAULT_PORT } from '../constants.js';
+import { isValidApiKey, isValidPort } from '../validation.js';
+import { maskKey } from '../logger.js';
+import { redactErrorMessage, redactSecrets } from '../log-redact.js';
 import { inferProvider } from '../providers/infer.js';
-import { encryptValue, isEnvelope } from '../secrets/envelope.js';
+import { identifyKey, type KeyIdentification } from '../providers/index.js';
+import type { ProviderId } from '../providers/types.js';
+import { decryptValue, encryptValue, isEnvelope } from '../secrets/envelope.js';
 import { isEncryptedKey } from '../key-encryption.js';
 import {
   NO_SOURCE_MESSAGE,
   formatAttempts,
+  isInteractive,
+  promptHidden,
+  readStdinLine,
   resolvePassphrase,
   type CommandRunner,
+  type SecretSourceName,
   type SourceAttempt,
 } from '../secrets/source.js';
+import { probeProxyHealth } from './daemon.js';
 
 export interface KeysCommandOptions {
   configPath?: string;
@@ -48,23 +69,677 @@ export interface KeysCommandOptions {
   username?: string;
   run?: CommandRunner;
   dpapiPath?: string;
+  /** Injected provider identification for tests; defaults to identifyKey. */
+  identify?: (key: string) => Promise<KeyIdentification>;
+  /** Injected daemon probe for tests; defaults to probeProxyHealth. */
+  probeDaemon?: (port: number) => Promise<{ ok: boolean }>;
 }
 
-interface KeyNode {
+export interface KeyNode {
   node: YAMLMap;
   label: string;
   key: string;
 }
+
+interface KeyDocument {
+  requestedPath: string;
+  configPath: string;
+  document: Document;
+  sequence: YAMLSeq;
+  keys: KeyNode[];
+}
+
+interface ParsedCommandArgs {
+  config?: string;
+  provider?: string;
+  flags: Set<string>;
+  positionals: string[];
+}
+
+interface SealPlan {
+  envelope: boolean;
+  passphrase: string;
+  source: EncryptPassphraseSource | null;
+  /** The file already had envelopes, but this value was written raw. */
+  downgrade: boolean;
+  /** The seal came from --encrypt on a file that had no envelopes before. */
+  sealedByFlag: boolean;
+  legacy: boolean;
+}
+
+type EncryptPassphraseSource = SecretSourceName | 'option';
 
 /**
  * The failure variant carries no secret-derived field: attempts are produced
  * by the resolver and are safe to print.
  */
 type EncryptPassphraseResult =
-  | { ok: true; value: string }
+  | { ok: true; value: string; source: EncryptPassphraseSource }
   | { ok: false; attempts: SourceAttempt[] };
 
 class KeysCommandError extends Error {}
+
+const KEY_VALUE_FLAGS: Record<string, true> = { '--config': true, '--provider': true };
+const KEY_BOOL_FLAGS: Record<string, true> = {
+  '--key-stdin': true,
+  '--no-probe': true,
+  '--plaintext': true,
+  '--encrypt': true,
+  '--force': true,
+  '--no-backup': true,
+};
+const ADD_FLAGS = ['--config', '--provider', '--key-stdin', '--no-probe', '--plaintext', '--encrypt'];
+const REPLACE_FLAGS = [...ADD_FLAGS, '--no-backup'];
+const ENABLE_FLAGS = ['--config'];
+const DISABLE_FLAGS = ['--config', '--force'];
+const RM_FLAGS = ['--config', '--force', '--no-backup'];
+
+// ---------------------------------------------------------------------------
+// Command dispatch
+// ---------------------------------------------------------------------------
+
+export async function runKeysCommand(
+  args: string[],
+  options: KeysCommandOptions = {},
+): Promise<number> {
+  const [subcommand, ...rest] = args;
+  try {
+    switch (subcommand) {
+      case 'encrypt':
+        return await encryptConfigFile({ ...options, ...parseKeysArgs(rest) });
+      case 'add':
+        return await runAdd(rest, options);
+      case 'replace':
+        return await runReplace(rest, options);
+      case 'enable':
+        return await runToggle(rest, options, true);
+      case 'disable':
+        return await runToggle(rest, options, false);
+      case 'rm':
+        return await runRemove(rest, options);
+      case 'help':
+        console.log(keyUsage());
+        return 0;
+      default:
+        console.error(keyUsage());
+        return 1;
+    }
+  } catch (err) {
+    if (err instanceof KeysCommandError) {
+      console.error(chalk.red(`✗ ${err.message}`));
+      return 1;
+    }
+    throw err;
+  }
+}
+
+function keyUsage(): string {
+  return [
+    'Usage: saros-proxy keys encrypt [--config <path>] [--no-backup]',
+    '       saros-proxy keys add <label> [--provider <p>] [--key-stdin] [--no-probe] [--plaintext|--encrypt] [--config <path>]',
+    '       saros-proxy keys replace <label> [--provider <p>] [--key-stdin] [--no-probe] [--plaintext|--encrypt] [--no-backup] [--config <path>]',
+    '       saros-proxy keys disable <label> [--force] [--config <path>]',
+    '       saros-proxy keys enable <label> [--config <path>]',
+    '       saros-proxy keys rm <label> [--force] [--no-backup] [--config <path>]',
+    '',
+    'The key is never accepted as an argument: pipe it as the first stdin line',
+    'with --key-stdin, or run the command in a terminal for a hidden prompt.',
+  ].join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// add / replace
+// ---------------------------------------------------------------------------
+
+async function runAdd(args: string[], options: KeysCommandOptions): Promise<number> {
+  const parsed = parseCommandArgs(args, ADD_FLAGS);
+  const label = labelFrom(parsed.positionals, 'add');
+  const doc = loadKeyDocument(requestedConfigPath(parsed, options), true);
+  assertUniqueLabel(doc.keys, label);
+
+  const secret = await acquireSecret(parsed, options);
+  const provider = await chooseProvider({
+    secret,
+    label,
+    requested: explicitProvider(parsed.provider),
+    noProbe: parsed.flags.has('--no-probe'),
+    options,
+  });
+  const plan = await planSeal({
+    keys: doc.keys,
+    plaintext: parsed.flags.has('--plaintext'),
+    encrypt: parsed.flags.has('--encrypt'),
+    options,
+  });
+  appendKeyNode(doc.document, doc.sequence, {
+    label,
+    key: sealValue(secret, label, plan),
+    provider,
+  });
+  persistDocument(doc, false);
+
+  console.log(chalk.green(`✓ Added key "${safeLabel(label)}" to ${doc.requestedPath}.`));
+  printKeyDetails(secret, provider, plan);
+  printSealFlagWarning(plan);
+  if (!plan.envelope) printPlaintextWarning(doc.requestedPath, plan);
+  await printRestartHint(doc.document, options);
+  return 0;
+}
+
+async function runReplace(args: string[], options: KeysCommandOptions): Promise<number> {
+  const parsed = parseCommandArgs(args, REPLACE_FLAGS);
+  const label = labelFrom(parsed.positionals, 'replace');
+  const doc = loadKeyDocument(requestedConfigPath(parsed, options), false);
+  const entry = requireKeyNode(doc.keys, label);
+
+  const secret = await acquireSecret(parsed, options);
+  const provider = await chooseProvider({
+    secret,
+    label,
+    requested: explicitProvider(parsed.provider),
+    existing: nodeProvider(entry.node),
+    noProbe: parsed.flags.has('--no-probe'),
+    options,
+  });
+  const plan = await planSeal({
+    keys: doc.keys,
+    plaintext: parsed.flags.has('--plaintext'),
+    encrypt: parsed.flags.has('--encrypt'),
+    options,
+  });
+  writeKeyNode(entry.node, sealValue(secret, label, plan), provider);
+  const noBackup = backupSuppressed(parsed, options);
+  const backupPath = persistDocument(doc, !noBackup);
+
+  console.log(chalk.green(`✓ Replaced key "${safeLabel(label)}" in ${doc.requestedPath}.`));
+  printKeyDetails(secret, provider, plan);
+  printSealFlagWarning(plan);
+  if (!plan.envelope) printPlaintextWarning(doc.requestedPath, plan);
+  printBackup(backupPath, doc.configPath, noBackup);
+  await printRestartHint(doc.document, options);
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// enable / disable / rm
+// ---------------------------------------------------------------------------
+
+async function runToggle(
+  args: string[],
+  options: KeysCommandOptions,
+  enabled: boolean,
+): Promise<number> {
+  const command = enabled ? 'enable' : 'disable';
+  const parsed = parseCommandArgs(args, enabled ? ENABLE_FLAGS : DISABLE_FLAGS);
+  const label = labelFrom(parsed.positionals, command);
+  const doc = loadKeyDocument(requestedConfigPath(parsed, options), false);
+  const entry = requireKeyNode(doc.keys, label);
+
+  if (keyEnabled(entry.node) === enabled) {
+    console.log(chalk.green(`✓ Key "${safeLabel(label)}" is already ${command}d — nothing to do.`));
+    return 0;
+  }
+  if (!enabled) {
+    assertLastEnabledKey(doc.keys, entry, 'Disabling', parsed.flags.has('--force'));
+  }
+  setEnabledFlag(entry.node, enabled);
+  persistDocument(doc, false);
+
+  console.log(
+    chalk.green(`✓ ${enabled ? 'Enabled' : 'Disabled'} key "${safeLabel(label)}" in ${doc.requestedPath}.`),
+  );
+  await printRestartHint(doc.document, options);
+  return 0;
+}
+
+async function runRemove(args: string[], options: KeysCommandOptions): Promise<number> {
+  const parsed = parseCommandArgs(args, RM_FLAGS);
+  const label = labelFrom(parsed.positionals, 'rm');
+  const doc = loadKeyDocument(requestedConfigPath(parsed, options), false);
+  const entry = requireKeyNode(doc.keys, label);
+  assertLastEnabledKey(doc.keys, entry, 'Removing', parsed.flags.has('--force'));
+
+  const index = doc.sequence.items.indexOf(entry.node);
+  doc.sequence.items.splice(index, 1);
+  const noBackup = backupSuppressed(parsed, options);
+  const backupPath = persistDocument(doc, !noBackup);
+
+  console.log(chalk.green(`✓ Removed key "${safeLabel(label)}" from ${doc.requestedPath}.`));
+  printBackup(backupPath, doc.configPath, noBackup);
+  await printRestartHint(doc.document, options);
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Pure document helpers (exported for branch coverage in units)
+// ---------------------------------------------------------------------------
+
+export function findKeyNode(keys: KeyNode[], label: string): KeyNode | undefined {
+  return keys.find((entry) => entry.label === label);
+}
+
+/** Labels are operator text; redact anything credential-shaped before printing. */
+function safeLabel(label: string): string {
+  return redactSecrets(label);
+}
+
+export function assertUniqueLabel(keys: KeyNode[], label: string): void {
+  if (findKeyNode(keys, label) === undefined) return;
+  throw new KeysCommandError(
+    `A key labelled "${safeLabel(label)}" already exists — use \`saros-proxy keys replace ${safeLabel(label)}\` to rotate it, or choose another label.`,
+  );
+}
+
+/**
+ * Set or clear the boolean on one node. Absent means enabled, so enabling
+ * removes the property instead of writing a redundant `enabled: true`.
+ * Returns false when the node already had the requested state.
+ */
+export function setEnabledFlag(node: YAMLMap, enabled: boolean): boolean {
+  if (keyEnabled(node) === enabled) return false;
+  if (enabled) {
+    node.delete('enabled');
+  } else {
+    node.set('enabled', false);
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Selection and input
+// ---------------------------------------------------------------------------
+
+function parseCommandArgs(args: string[], allowed: readonly string[]): ParsedCommandArgs {
+  const parsed: ParsedCommandArgs = { flags: new Set(), positionals: [] };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith('--')) {
+      parsed.positionals.push(arg);
+      continue;
+    }
+    if (!(arg in KEY_VALUE_FLAGS) && !(arg in KEY_BOOL_FLAGS)) {
+      throw new KeysCommandError(`Unknown option ${arg}. Run \`saros-proxy keys help\`.`);
+    }
+    if (!allowed.includes(arg)) {
+      throw new KeysCommandError(`Option ${arg} is not valid for this command.`);
+    }
+    if (arg in KEY_VALUE_FLAGS) {
+      const value = args[i + 1];
+      if (value === undefined || value.startsWith('--')) {
+        throw new KeysCommandError(`Option ${arg} needs a value.`);
+      }
+      if (arg === '--config') parsed.config = value;
+      else parsed.provider = value;
+      i++;
+    } else {
+      parsed.flags.add(arg);
+    }
+  }
+  return parsed;
+}
+
+function labelFrom(positionals: string[], command: string): string {
+  const [label, ...extra] = positionals;
+  if (label === undefined || label.trim().length === 0) {
+    throw new KeysCommandError(`Usage: saros-proxy keys ${command} <label> [options]`);
+  }
+  if (extra.length > 0) {
+    throw new KeysCommandError(
+      command === 'add' || command === 'replace'
+        ? 'API keys are never accepted as arguments: pipe the key as the first stdin line with --key-stdin, or run the command in a terminal to be prompted.'
+        : 'Unexpected argument after the label. Run `saros-proxy keys help`.',
+    );
+  }
+  return label.trim();
+}
+
+function requestedConfigPath(parsed: ParsedCommandArgs, options: KeysCommandOptions): string {
+  return parsed.config ?? options.configPath ?? resolveConfigPath();
+}
+
+function backupSuppressed(parsed: ParsedCommandArgs, options: KeysCommandOptions): boolean {
+  return parsed.flags.has('--no-backup') || options.noBackup === true;
+}
+
+function explicitProvider(value: string | undefined): ProviderId | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'opencode-go' || value === 'commandcode') return value;
+  throw new KeysCommandError(`Unknown provider "${value}" — use opencode-go or commandcode.`);
+}
+
+function nodeProvider(node: YAMLMap): ProviderId | undefined {
+  const value = node.get('provider');
+  return value === 'opencode-go' || value === 'commandcode' ? value : undefined;
+}
+
+function keyEnabled(node: YAMLMap): boolean {
+  return node.get('enabled') !== false;
+}
+
+function enabledKeyCount(keys: KeyNode[]): number {
+  return keys.filter((entry) => keyEnabled(entry.node)).length;
+}
+
+async function acquireSecret(
+  parsed: ParsedCommandArgs,
+  options: KeysCommandOptions,
+): Promise<string> {
+  const input = options.input ?? process.stdin;
+  if (parsed.flags.has('--key-stdin')) {
+    const line = await readStdinLine(input);
+    return requireSecretValue(line, 'No API key on stdin. Pipe it as the first line and re-run.');
+  }
+  if (!isInteractive(input)) {
+    throw new KeysCommandError(
+      'No API key input channel: pipe the key as the first stdin line with --key-stdin, or run the command in a terminal to be prompted. Keys are never accepted as arguments.',
+    );
+  }
+  const prompted = await promptHidden({ input, output: options.output, question: 'API key: ' });
+  return requireSecretValue(prompted, 'No API key entered. Nothing was written.');
+}
+
+function requireSecretValue(value: string | null, message: string): string {
+  const secret = value?.trim() ?? '';
+  if (secret.length === 0) throw new KeysCommandError(message);
+  if (!isValidApiKey(secret)) {
+    throw new KeysCommandError(
+      'Not a valid API key: it must be at least 20 characters and start with oc_sk_, sk- or user_. Nothing was written.',
+    );
+  }
+  return secret;
+}
+
+async function chooseProvider(choice: {
+  secret: string;
+  label: string;
+  requested?: ProviderId;
+  existing?: ProviderId;
+  noProbe: boolean;
+  options: KeysCommandOptions;
+}): Promise<ProviderId> {
+  if (choice.requested) return choice.requested;
+  if (choice.existing) return choice.existing;
+  if (choice.noProbe) return inferProvider({ label: choice.label, key: choice.secret });
+  const identification = await identifySafely(choice.secret, choice.options);
+  if (identification.provider) return identification.provider;
+  throw new KeysCommandError(
+    `Could not identify the provider for "${safeLabel(choice.label)}" (${identification.confidence}) — nothing was written. ` +
+      'Pass --provider opencode-go|commandcode, or --no-probe to accept the prefix inference.',
+  );
+}
+
+async function identifySafely(
+  secret: string,
+  options: KeysCommandOptions,
+): Promise<KeyIdentification> {
+  try {
+    return await (options.identify ?? identifyKey)(secret);
+  } catch {
+    return { provider: null, confidence: 'unknown', attempts: [] };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Encryption posture
+// ---------------------------------------------------------------------------
+
+async function planSeal(params: {
+  keys: KeyNode[];
+  plaintext: boolean;
+  encrypt: boolean;
+  options: KeysCommandOptions;
+}): Promise<SealPlan> {
+  if (params.plaintext && params.encrypt) {
+    throw new KeysCommandError('--plaintext and --encrypt cannot be combined.');
+  }
+  const hasEnvelopeValue = params.keys.some((entry) => isEnvelope(entry.key));
+  const legacy = params.keys.some((entry) => isEncryptedKey(entry.key));
+  const envelope = !params.plaintext && (hasEnvelopeValue || params.encrypt);
+  if (!envelope) {
+    return {
+      envelope,
+      passphrase: '',
+      source: null,
+      downgrade: hasEnvelopeValue,
+      sealedByFlag: false,
+      legacy,
+    };
+  }
+
+  const resolved = await resolveEncryptPassphrase(params.options);
+  if (!resolved.ok) {
+    throw new KeysCommandError(
+      `No passphrase source available.\n${NO_SOURCE_MESSAGE}\nAttempts:\n${formatAttempts(resolved.attempts)}`,
+    );
+  }
+  assertPassphraseOpensKeys(hasEnvelopeValue, params.keys, resolved.value);
+  return {
+    envelope,
+    passphrase: resolved.value,
+    source: resolved.source,
+    downgrade: false,
+    sealedByFlag: !hasEnvelopeValue,
+    legacy,
+  };
+}
+
+/**
+ * An envelope sealed with the wrong passphrase still parses; the failure would
+ * only surface on the next boot, where it aborts the whole config. Verify
+ * against an existing entry before writing.
+ */
+function assertPassphraseOpensKeys(
+  hasEnvelopeValue: boolean,
+  keys: KeyNode[],
+  passphrase: string,
+): void {
+  if (!hasEnvelopeValue) return;
+  const sealed = keys.find((entry) => isEnvelope(entry.key)) as KeyNode;
+  if (decryptValue(sealed.key, passphrase, sealed.label).ok) return;
+  throw new KeysCommandError(
+    'The passphrase does not open the keys already in this config — nothing was written. ' +
+      'Check SAROS_PASSPHRASE or run `saros-proxy secret status`.',
+  );
+}
+
+function sealValue(secret: string, label: string, plan: SealPlan): string {
+  if (!plan.envelope) return secret;
+  try {
+    return encryptValue(secret, plan.passphrase, label);
+  } catch (err) {
+    throw new KeysCommandError(`Could not encrypt the key: ${redactErrorMessage(err)}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Config document IO
+// ---------------------------------------------------------------------------
+
+function loadKeyDocument(requestedPath: string, createMissingKeys: boolean): KeyDocument {
+  if (!existsSync(requestedPath)) {
+    throw new KeysCommandError(`Config file not found: ${requestedPath}`);
+  }
+  let configPath: string;
+  let document: Document;
+  try {
+    configPath = realpathSync(requestedPath);
+    document = parseDocument(readFileSync(configPath, 'utf-8'));
+  } catch (err) {
+    throw new KeysCommandError(`Could not parse ${requestedPath}: ${redactErrorMessage(err)}`);
+  }
+  if (document.errors.length > 0) {
+    throw new KeysCommandError(
+      `Could not parse ${requestedPath}: ${document.errors
+        .map((error) => redactErrorMessage(error))
+        .join('; ')}`,
+    );
+  }
+  const sequence = keysSequence(document, createMissingKeys);
+  return { requestedPath, configPath, document, sequence, keys: collectKeys(sequence) };
+}
+
+function keysSequence(document: Document, createMissingKeys: boolean): YAMLSeq {
+  const current = document.get('keys');
+  if (isSeq(current)) return current;
+  if ((current === undefined || current === null) && createMissingKeys) {
+    const fresh = document.createNode([]) as YAMLSeq;
+    document.set('keys', fresh);
+    return fresh;
+  }
+  throw new KeysCommandError('config.yaml has no "keys" list');
+}
+
+function appendKeyNode(
+  document: Document,
+  sequence: YAMLSeq,
+  entry: { label: string; key: string; provider: ProviderId },
+): void {
+  sequence.add(document.createNode(entry));
+}
+
+/**
+ * Write the provider before the ciphertext: after sealing, the prefix that
+ * inference needs is gone, so the explicit field is the only routing record.
+ */
+function writeKeyNode(node: YAMLMap, key: string, provider: ProviderId): void {
+  node.set('provider', provider);
+  node.set('key', key);
+}
+
+function requireKeyNode(keys: KeyNode[], label: string): KeyNode {
+  const entry = findKeyNode(keys, label);
+  if (entry === undefined) {
+    throw new KeysCommandError(
+      `No key labelled "${safeLabel(label)}". Run \`saros-proxy\` to list the configured labels.`,
+    );
+  }
+  return entry;
+}
+
+function assertLastEnabledKey(
+  keys: KeyNode[],
+  entry: KeyNode,
+  action: string,
+  force: boolean,
+): void {
+  if (force || !keyEnabled(entry.node) || enabledKeyCount(keys) > 1) return;
+  throw new KeysCommandError(
+    `${action} "${safeLabel(entry.label)}" would leave no enabled API keys — the next boot would fail with ` +
+      '"No valid API keys configured". Re-run with --force to do it anyway.',
+  );
+}
+
+function persistDocument(doc: KeyDocument, backup: boolean): string | null {
+  try {
+    const content = doc.document.toString();
+    const backupPath = backup ? backupConfig(doc.configPath) : null;
+    writeConfig(doc.configPath, content);
+    return backupPath;
+  } catch (err) {
+    if (err instanceof KeysCommandError) throw err;
+    throw new KeysCommandError(
+      `Could not rewrite ${doc.requestedPath}: ${redactErrorMessage(err)}`,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Reporting
+// ---------------------------------------------------------------------------
+
+function printKeyDetails(secret: string, provider: ProviderId, plan: SealPlan): void {
+  console.log(chalk.dim(`  Key: ${maskKey(secret)}`));
+  console.log(chalk.dim(`  Provider: ${provider}`));
+  console.log(chalk.dim(`  Value: ${plan.envelope ? 'enc:v1 envelope' : 'plaintext'}`));
+  if (plan.source !== null) {
+    console.log(chalk.dim(`  Passphrase source: ${sourceLabel(plan.source)}`));
+  }
+}
+
+function sourceLabel(source: EncryptPassphraseSource): string {
+  switch (source) {
+    case 'env':
+      return 'SAROS_PASSPHRASE';
+    case 'store':
+      return 'OS secret store';
+    case 'tty':
+      return 'terminal prompt';
+    case 'option':
+      return 'provided passphrase';
+  }
+}
+
+/**
+ * `--encrypt` on an all-plaintext file seals one value, not the file: boot
+ * then sees an envelope and requires a passphrase source for the whole config.
+ */
+function printSealFlagWarning(plan: SealPlan): void {
+  if (!plan.sealedByFlag) return;
+  console.log(
+    chalk.yellow(
+      '  Warning: this config now requires a passphrase source to boot (SAROS_PASSPHRASE, the OS secret store, or a TTY prompt). Run `saros-proxy keys encrypt` to seal the remaining keys.',
+    ),
+  );
+}
+
+function printPlaintextWarning(configPath: string, plan: SealPlan): void {
+  console.log(chalk.yellow(`  Warning: the key was written in plaintext to ${configPath}.`));
+  if (plan.downgrade) {
+    console.log(
+      chalk.yellow(
+        '  Downgrade: the other keys stay sealed, so the file is no longer fully protected at rest. Run `saros-proxy keys encrypt` to close it.',
+      ),
+    );
+  } else {
+    console.log(
+      chalk.yellow(
+        '  The proxy warns with security.plaintext-keys at boot. Run `saros-proxy keys encrypt` to seal every key.',
+      ),
+    );
+  }
+  if (plan.legacy) {
+    console.log(
+      chalk.yellow(
+        '  This config also has legacy enc:scrypt keys, which still need OPENCODE_GO_ENCRYPTION_KEY.',
+      ),
+    );
+  }
+}
+
+function printBackup(backupPath: string | null, configPath: string, noBackup: boolean): void {
+  if (noBackup) {
+    console.log(chalk.dim('  No backup written (--no-backup).'));
+    return;
+  }
+  if (backupPath !== null) {
+    console.log(chalk.dim(`  Backup: ${backupPath} (mode 0600)`));
+    return;
+  }
+  console.log(chalk.dim(`  Existing backup kept: ${configPath}.backup`));
+}
+
+/** A restart drops in-flight requests, so the operator decides when. */
+async function printRestartHint(
+  document: Document,
+  options: KeysCommandOptions,
+): Promise<void> {
+  const port = configuredPort(document);
+  const probe = options.probeDaemon ?? probeProxyHealth;
+  const health = await probe(port);
+  if (!health.ok) return;
+  console.log(
+    chalk.cyan(`  Run \`saros-proxy restart\` to apply the change (daemon on port ${port}).`),
+  );
+}
+
+function configuredPort(document: Document): number {
+  const value = document.get('port');
+  return isValidPort(value) ? value : DEFAULT_PORT;
+}
+
+// ---------------------------------------------------------------------------
+// Existing `keys encrypt` implementation
+// ---------------------------------------------------------------------------
 
 function collectKeys(sequence: unknown): KeyNode[] {
   if (!isSeq(sequence)) throw new KeysCommandError('config.yaml has no "keys" list');
@@ -76,7 +751,7 @@ function collectKeys(sequence: unknown): KeyNode[] {
       throw new KeysCommandError(`keys[${index}] has no string "label"`);
     }
     if (typeof key !== 'string' || key.length === 0) {
-      throw new KeysCommandError(`keys[${index}] ("${label}") has no string "key"`);
+      throw new KeysCommandError(`keys[${index}] ("${safeLabel(label)}") has no string "key"`);
     }
     return { node: item, label, key };
   });
@@ -123,7 +798,7 @@ async function resolveEncryptPassphrase(
   options: KeysCommandOptions,
 ): Promise<EncryptPassphraseResult> {
   if (options.passphrase !== undefined && options.passphrase.length > 0) {
-    return { ok: true, value: options.passphrase };
+    return { ok: true, value: options.passphrase, source: 'option' };
   }
   const resolved = await resolvePassphrase({
     allowTty: options.allowTty ?? true,
@@ -136,7 +811,7 @@ async function resolveEncryptPassphrase(
     dpapiPath: options.dpapiPath,
   });
   return resolved.ok
-    ? { ok: true, value: resolved.value }
+    ? { ok: true, value: resolved.value, source: resolved.source }
     : { ok: false, attempts: resolved.attempts };
 }
 
@@ -249,15 +924,4 @@ export function parseKeysArgs(args: string[]): KeysCommandOptions {
     }
   }
   return options;
-}
-
-export async function runKeysCommand(
-  args: string[],
-  options: KeysCommandOptions = {},
-): Promise<number> {
-  if (args[0] !== 'encrypt') {
-    console.error('Usage: saros-proxy keys encrypt [--config <path>] [--no-backup]');
-    return 1;
-  }
-  return encryptConfigFile({ ...options, ...parseKeysArgs(args.slice(1)) });
 }

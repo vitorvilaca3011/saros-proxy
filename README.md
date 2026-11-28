@@ -432,6 +432,10 @@ The `provider` field is optional — it wins over prefix inference and is requir
 
 The `enabled` field is optional (default `true`). Setting `enabled: false` retires a key without deleting it: it never enters rotation, is never counted as a failure, and `/health` reports it as `disabledByConfig: true` (the 503 lists it as `disabled_by_config`). A revoked key is usually better retired than deleted — the credential stays for the record and comes back with a one-word edit.
 
+**Managing keys from the CLI:** `keys add` appends an entry, `keys replace` rotates one in place, `keys disable`/`keys enable` toggles the retirement flag, and `keys rm` deletes the node. Each command rewrites only its node, so comments and key order survive, and none of them prints the credential. The key is read from a hidden terminal prompt or from `--key-stdin` (first line) — never from an argument, where `ps` and shell history would record it.
+
+The default follows the file's posture: on a config that already holds `enc:v1:` envelopes, `add`/`replace` seal the new value, after verifying the passphrase against an existing envelope (a mismatch exits 1 before anything is written). On an all-plaintext config the value stays plaintext with the usual boot warning. `--plaintext` forces a raw value into an encrypted config (it warns about the downgrade and points at `keys encrypt` to close it); `--encrypt` seals the value even on a plaintext config — the file then mixes an envelope with plaintext keys, so the next boot requires a passphrase source (`SAROS_PASSPHRASE`, the OS store, or a TTY prompt); `keys encrypt` seals the rest. `rm` and `replace` copy the file to `<config>.backup` once, byte for byte (`--no-backup` skips it, and `rm --no-backup` is the destructive choice) — that copy is plaintext only when the file was already plaintext. `rm` and `disable` refuse to leave zero enabled keys unless `--force` is given. These commands never restart the daemon: when one answers `/health` on the configured port they print the `saros-proxy restart` reminder.
+
 **Per-provider upstream override (optional):**
 
 ```yaml
@@ -480,6 +484,31 @@ saros-proxy keys encrypt
 # or: saros-proxy keys encrypt --config /etc/saros/config.yaml
 # or: saros-proxy keys encrypt --no-backup
 ```
+
+**Add, rotate, retire and remove keys** without editing the file (the key is
+read from a hidden prompt, or from the first stdin line with `--key-stdin`;
+`ps` and shell history never see it):
+
+```bash
+saros-proxy keys add work --provider commandcode
+printf '%s\n' "$NEW_KEY" | saros-proxy keys add work --key-stdin --no-probe
+saros-proxy keys replace work --key-stdin < new-key.txt
+saros-proxy keys disable work       # keep the credential, stop using it
+saros-proxy keys enable work
+saros-proxy keys rm work --force --no-backup
+saros-proxy restart                 # apply the change; the CLI never restarts it for you
+```
+
+`add`/`replace` seal the new value when the config already holds `enc:v1:`
+envelopes (the passphrase is verified against an existing envelope first);
+on an all-plaintext config the value stays plaintext with the boot warning.
+`--plaintext` is the explicit downgrade on an encrypted config, `--encrypt`
+seals on a plaintext one — the next boot then requires a passphrase source
+(`SAROS_PASSPHRASE`, the OS store, or a TTY prompt) because the file mixes
+envelopes and plaintext; `keys encrypt` seals the rest. `rm`/`replace` take
+the same one-time backup as `keys encrypt` (a byte copy of the file, so
+plaintext only if the file was plaintext at that moment); `rm`/`disable`
+refuse to leave zero enabled keys unless `--force` is given.
 
 The backup is written **in plaintext** (mode 0600) on purpose: it is the
 recovery path if the passphrase is lost. Delete it after the first successful
@@ -1077,7 +1106,10 @@ Practical guidance:
 - The passphrase must be high entropy and independent from the API keys; the
   envelope only makes an offline attack expensive, not impossible. `secret set`
   warns below 12 characters; no length is enforced.
-- `keys encrypt` writes `<config>.backup` in plaintext (0600) once. Delete it
+- `keys encrypt` writes `<config>.backup` in plaintext (0600) once, because it
+  copies the file before sealing it. `keys rm` and `keys replace` reuse the
+  same one-time copy, but theirs holds whatever the file had at that moment —
+  plaintext on a plaintext config, ciphertext on an encrypted one. Delete it
   after the first successful boot, or use `--no-backup`. Any directory/dotfile
   backup taken before that deletion contains the original keys.
 - `saros-proxy secret status` shows which source would win and never prints a

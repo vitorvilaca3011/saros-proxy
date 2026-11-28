@@ -25,6 +25,10 @@ Commands:
   secret set                                 Store the encryption passphrase in the OS secret store
   secret status                              Show which passphrase source would be used
   keys encrypt [--config <path>] [--no-backup]  Encrypt plaintext keys (backup is plaintext; --no-backup skips it)
+  keys add <label> [--provider <p>] [--key-stdin] [--no-probe] [--plaintext|--encrypt]  Append a key (sealed when the config is encrypted)
+  keys replace <label> [--provider <p>] [--key-stdin] [--no-probe] [--plaintext|--encrypt]  Rotate a key in place, keeping enabled/provider
+  keys disable|enable <label>                Toggle "enabled" without decrypting or backing up
+  keys rm <label> [--force] [--no-backup]    Delete a key (backup once; --force ignores the last-key guard)
   autostart install [--method <method>]      Install autostart
   autostart uninstall [--method <method>]    Uninstall autostart
   autostart status [--method <method>]       Check autostart status
