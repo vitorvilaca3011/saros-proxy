@@ -77,6 +77,16 @@ describe('maskKey', () => {
     expect(maskKey('abcdefghijklmnopqrstuv')).toBe('abcd...stuv');
   });
 
+  it.each([
+    ['oc_sk_abcdefghijklm', 'oc_s...jklm'],
+    ['oc_sk_abcdefghijklmnop', 'oc_s...mnop'],
+    ['user_abcdefghijklmno', 'user...lmno'],
+    ['user_abcdefghijklmnop', 'user...mnop'],
+  ])('masks %s instead of returning it raw', (key, masked) => {
+    expect(maskKey(key)).not.toBe(key);
+    expect(maskKey(key)).toBe(masked);
+  });
+
   it('shows short secret keys (<=12 chars) with **** suffix', () => {
     expect(maskKey('sk-12345678')).toBe('sk-1****');
   });
