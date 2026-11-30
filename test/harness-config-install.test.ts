@@ -111,6 +111,9 @@ describe('harness config install matrix', () => {
   beforeEach(() => {
     home = createHome();
     mockHomeRef.current = home;
+    // harnesses.json resolves through the OS-native state dir, not homedir.
+    process.env.XDG_CONFIG_HOME = join(home, '.config');
+    process.env.LOCALAPPDATA = join(home, 'AppData', 'Local');
   });
 
   afterEach(() => {
@@ -633,6 +636,9 @@ describe('configharness configures what it enables', () => {
   beforeEach(() => {
     home = createHome();
     mockHomeRef.current = home;
+    // harnesses.json resolves through the OS-native state dir, not homedir.
+    process.env.XDG_CONFIG_HOME = join(home, '.config');
+    process.env.LOCALAPPDATA = join(home, 'AppData', 'Local');
   });
 
   afterEach(() => {
@@ -688,6 +694,9 @@ describe('overview harness state', () => {
   beforeEach(() => {
     home = createHome();
     mockHomeRef.current = home;
+    // harnesses.json resolves through the OS-native state dir, not homedir.
+    process.env.XDG_CONFIG_HOME = join(home, '.config');
+    process.env.LOCALAPPDATA = join(home, 'AppData', 'Local');
   });
 
   afterEach(() => {

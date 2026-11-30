@@ -1,8 +1,8 @@
 /**
  * harness-sync.ts — Harness selection setting + multi-harness sync orchestrator.
  *
- * Which harnesses saros-proxy syncs is opt-in via
- * ~/.config/saros/harnesses.json (managed with the `configharness` CLI
+ * Which harnesses saros-proxy syncs is opt-in via harnesses.json in the
+ * OS-native saros state directory (managed with the `configharness` CLI
  * command). syncModelsInAllHarnesses() reads that setting and dispatches to
  * the per-harness sync functions — it never runs a harness the user did not
  * enable.
@@ -11,7 +11,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import type { ProxyConfig } from '../config.js';
+import { getSarosDir, type ProxyConfig } from '../config.js';
 import { syncModelsToOpencodeConfig, type OpencodeConfigResult } from './opencode-config.js';
 import { syncOpencodeModelsWithUpstream } from '../models-sync.js';
 import { syncModelsToPiConfig } from './pi-config.js';
@@ -29,9 +29,23 @@ export interface HarnessSyncResult {
 
 const VALID_HARNESS_IDS: readonly HarnessId[] = ['opencode', 'pi', 'omp', 'dsh'];
 
-/** Path to the harness-selection setting: ~/.config/saros/harnesses.json */
+/**
+ * Saros state directory (same as config.yaml, daemon.log and daemon.pid).
+ * Falls back to the legacy `~/.config/saros` shape when no home is
+ * determinable, so the CLI stays importable in headless environments and can
+ * report the real problem instead of failing at module load.
+ */
+function resolveHarnessSettingsDir(): string {
+  try {
+    return getSarosDir();
+  } catch {
+    return join(homedir(), '.config', 'saros');
+  }
+}
+
+/** Path to the harness-selection setting: <saros state dir>/harnesses.json */
 export function getHarnessSettingsPath(): string {
-  return join(homedir(), '.config', 'saros', 'harnesses.json');
+  return join(resolveHarnessSettingsDir(), 'harnesses.json');
 }
 
 /**

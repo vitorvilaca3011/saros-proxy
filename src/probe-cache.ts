@@ -1,13 +1,15 @@
 /**
  * probe-cache.ts — Persistent cache for model probe results.
  *
- * Stores probe results to ~/.config/saros/probe-cache.json with a 7-day TTL.
- * Avoids re-probing models that have been successfully probed recently.
+ * Stores probe results in the OS-native saros state directory (next to
+ * config.yaml and daemon.log) with a 7-day TTL. Avoids re-probing models that
+ * have been successfully probed recently.
  */
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
+import { getSarosDir } from './config.js';
 import { PROBE_CACHE_TTL_MS } from './constants.js';
 
 // ---------------------------------------------------------------------------
@@ -37,11 +39,21 @@ export interface ProbeCacheFile {
 // ---------------------------------------------------------------------------
 
 /**
- * Return the file path for the probe cache.
- * Always uses `~/.config/saros/probe-cache.json` (matches daemon PID file convention).
+ * Saros state directory (same as config.yaml, daemon.log and daemon.pid).
+ * Falls back to the legacy `~/.config/saros` shape when no home is
+ * determinable, so importing the module cannot fail on an env with no home.
  */
+function resolveProbeCacheDir(): string {
+  try {
+    return getSarosDir();
+  } catch {
+    return join(homedir(), '.config', 'saros');
+  }
+}
+
+/** Return the file path for the probe cache (saros state dir). */
 export function getProbeCachePath(): string {
-  return join(homedir(), '.config', 'saros', 'probe-cache.json');
+  return join(resolveProbeCacheDir(), 'probe-cache.json');
 }
 
 // ---------------------------------------------------------------------------

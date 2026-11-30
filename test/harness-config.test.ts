@@ -908,6 +908,9 @@ describe('harness selection settings', () => {
   beforeEach(() => {
     tmpDir = createTempDir();
     mockHomeRef.current = tmpDir;
+    // harnesses.json resolves through the OS-native state dir, not homedir.
+    process.env.XDG_CONFIG_HOME = join(tmpDir, '.config');
+    process.env.LOCALAPPDATA = join(tmpDir, '.config');
   });
 
   afterEach(async () => {
@@ -1078,6 +1081,9 @@ describe('syncModelsInAllHarnesses', () => {
   beforeEach(() => {
     tmpDir = createTempDir();
     mockHomeRef.current = tmpDir;
+    // harnesses.json resolves through the OS-native state dir, not homedir.
+    process.env.XDG_CONFIG_HOME = join(tmpDir, '.config');
+    process.env.LOCALAPPDATA = join(tmpDir, '.config');
   });
 
   afterEach(async () => {
