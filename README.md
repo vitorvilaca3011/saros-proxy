@@ -1072,10 +1072,10 @@ test/
 ### Branch model
 
 `dev` is the default branch and the one feature work merges into. `master` is the
-published branch: it receives a merge of `dev`, of a `release/*` branch, or a
-Dependabot security update (which always targets the default branch and is ported
-to `dev` afterwards). The only thing that publishes is a `v*` tag on a commit
-that is already on `master`.
+published branch: it receives a merge of `dev`, of a `release/*` branch, or of a
+leftover `dependabot/*` pull request opened against it (the guard allows those;
+port the change to `dev` afterwards). The only thing that publishes is a `v*` tag
+on a commit that is already on `master`.
 
 Two layers enforce that: the **Release flow guard** job (its own workflow, so a
 docs-only pull request still reports it) fails any PR into `master` whose head is
