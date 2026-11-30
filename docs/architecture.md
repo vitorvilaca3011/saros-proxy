@@ -2,8 +2,6 @@
 
 How a request travels through Saros: key selection, usage-weighted rotation, circuit breaking, streaming and concurrency. The Mermaid diagram and every rule below describe the current implementation.
 
-# Architecture
-
 ```mermaid
 flowchart TB
     subgraph client["Your App / OpenCode"]
@@ -143,7 +141,7 @@ cycling instead of locking up with "all keys unavailable".
 
 Saros tracks which keys are currently in use. A key handling a streaming request won't get assigned another one until it finishes. No double-booking.
 
-# What the proxy does *not* enforce
+## What the proxy does *not* enforce
 
 Two kinds of upstream quota are visible in the provider documentation but are **not** modelled by Saros, on purpose — the proxy rotates keys and reasons about keys, not about what a single model or plan allows:
 

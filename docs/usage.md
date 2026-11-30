@@ -1,8 +1,7 @@
-# Usage Examples
+# Usage
 
-Request shapes, streaming, model discovery and per-provider pins.
-
-# Usage Examples
+Request shapes, daemon control and model sync. Provider pins and the differences between the two
+upstreams live in [Providers](providers.md).
 
 ## Basic: YAML config
 
@@ -135,11 +134,11 @@ credential *path* (`%d/<name>`), never its content — see the
 `sh -c 'SAROS_PASSPHRASE="$(cat "$CREDENTIALS_DIRECTORY/<name>")" exec …'`.
 `systemd-creds` only gained a `--user` mode in v256.
 
-The `start` command automatically syncs model definitions to all enabled harnesses (see [Multi-Harness Integration](harnesses.md)).
+The `start` command automatically syncs model definitions to all enabled harnesses (see [Multi-Harness Integration](harnesses.md#multi-harness-integration-pi-oh-my-pi--dsh)).
 
 ## Model Sync Commands
 
-Saros keeps your harness configs in sync with the provider APIs. Which harnesses are synced is opt-in via the harness selection (see [Multi-Harness Integration](harnesses.md)).
+Saros keeps your harness configs in sync with the provider APIs. Which harnesses are synced is opt-in via the harness selection (see [Multi-Harness Integration](harnesses.md#multi-harness-integration-pi-oh-my-pi--dsh)).
 
 ```bash
 # List which harnesses are enabled for model sync

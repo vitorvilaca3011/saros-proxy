@@ -9,16 +9,17 @@ below are the cases where it does.
 | | OpenCode-Go | CommandCode |
 |---|---|---|
 | Base URL | `https://opencode.ai` | `https://api.commandcode.ai` |
-| Key prefix | `oc_sk_` (definitive) | `user_` (definitive); `sk_`/`sk-` console keys are shared and need `provider: commandcode` |
+| Key prefix | `oc_sk_` (definitive) | `user_` (definitive); `sk-…` console keys are shared and need `provider: commandcode` |
 | Chat surface Saros forwards to | `/zen/go/v1/...` (canonical) | `/provider/v1/...` (remapped per request) |
-| Quota endpoint | `GET /zen/go/v1/usage` | `GET /alpha/billing/credits` (windows) and `GET /alpha/billing/subscriptions` (plan) |
+| Quota endpoints | `GET /zen/go/v1/usage` | `GET /alpha/billing/credits` (windows), `GET /alpha/billing/subscriptions` (plan) |
 | Session header | required: `x-opencode-session` | not used |
+| Identity headers | `Authorization` + `User-Agent: cli` (Cloudflare rejects browser UAs) | `Authorization` + the `X-Command-Code-CLI-*` identity set |
 | `reasoning_effort` | forwarded as sent | validated against `off\|low\|medium\|high\|xhigh\|max` |
-| Model names | provider-native ids | vendor-prefixed ids, plus `claude-*` |
-| Identity headers | bearer token only | CLI identity headers required (Cloudflare in front) |
+| Model names | provider-native ids | vendor-prefixed ids; `claude-*` only over `/messages` |
 
-An `sk-` credential is the ambiguous case: Saros infers OpenCode-Go unless the entry sets an explicit
-`provider:`. That field always wins over prefix inference.
+A `sk-` credential is the ambiguous case: Saros infers OpenCode-Go unless the entry sets an explicit
+`provider:`. That field always wins over prefix inference, and routing does not re-infer the prefix
+afterwards.
 
 ## How multi-provider routing works
 
@@ -26,8 +27,8 @@ An `sk-` credential is the ambiguous case: Saros infers OpenCode-Go unless the e
 - When a request is served by a CommandCode key, Saros remaps the route to CommandCode's
   OpenAI-compatible surface (`/provider/v1/...`) and injects the provider's identity headers —
   transparent to the client.
-- Models uniquely named by a provider (e.g. `claude-*` or vendor-prefixed ids on CommandCode) are
-  routed to a key of that provider first; other providers remain as fallback.
+- Models uniquely named by a provider are routed to a key of that provider first; other providers
+  remain as fallback.
 - Synced harness configs may list provider-specific models as `model@commandcode`; the suffix selects
   the provider and is stripped before forwarding. The pin is authoritative: key selection is
   restricted to that provider, so a pin whose provider cannot serve the model still reaches that
@@ -53,30 +54,35 @@ An `sk-` credential is the ambiguous case: Saros infers OpenCode-Go unless the e
 - **The session header is mandatory.** `x-opencode-session` is used for routing and prompt caching.
   Saros forwards a client-supplied value untouched and derives one from the conversation (model + first
   user turn) when the client sends none — a harness that only attaches the header on some request paths
-  would otherwise get `400 MissingSessionID`.
-- A probe without the header answers `400 MissingSessionID`, which reads like a broken key. Always send
-  it when testing a credential by hand.
+  would otherwise get `400 MissingSessionID`. A probe without it answers `400` before it looks at the
+  credential, which reads like a broken key.
+- **The user agent is fixed.** Cloudflare in front of `opencode.ai` rejects forwarded browser agents, so
+  every request carries `User-Agent: cli`, including the usage probe.
 
 ## CommandCode specifics
 
 - **Cloudflare sits in front of the API.** A missing or browser-like `User-Agent` gets
-  `403 error code: 1010`; the provider sends a CLI identity. The same wall protects the `/alpha` quota
-  routes, which is why a bare `curl` can fail where the proxy succeeds.
+  `403 error code: 1010`; the provider sends the CLI identity instead. The same wall protects the
+  `/alpha` routes, which is why a bare `curl` can fail where the proxy succeeds.
 - **`reasoning_effort` is whitelisted.** A value outside `off|low|medium|high|xhigh|max` is a
-  `400 invalid_request_error` with `param: reasoning_effort`, classified as a `RequestFault` — no retry
-  and no failover, because the same body answers `200` on OpenCode-Go. Map unknown levels to the
-  nearest accepted one and log both values instead of deleting the field.
+  `400 invalid_request_error` with `param: reasoning_effort`. Known aliases (`minimal` → `low`, and the
+  rest of the alias table) are remapped in place; a value with no alias is **removed** from the body and
+  logged with `to: null`, because the same value answers `200` on OpenCode-Go and passing it through
+  would fail only on the keys of one provider — a `RequestFault`, which is never retried.
 - **Model ids carry the vendor prefix** (`deepseek/deepseek-v4.1-flash`, not `deepseek-v4.1-flash`); a
   bare name answers `400 unsupported_model`, which looks like a broken endpoint.
-- **`/messages` serves only `claude-*`.** `MODEL_NOT_IN_PLAN` (403) there is a plan fact, not a
-  credential fact: settle validity on `/alpha/billing/subscriptions` (`200` + `status: active`) before
-  blaming the key.
+- **`claude-*` models are served only over `/messages`.** The proxy relays chat/completions shapes, so
+  `claude-*` is not in the served catalogue: calling `/v1/chat/completions` with one answers
+  `unsupported_model` (verified live). The endpoint field in the catalogue, not the id prefix, is what
+  decides.
+- **A plan error is not a credential error.** A `403 MODEL_NOT_IN_PLAN` means the key is valid and the
+  plan does not include that model. Settle validity first (the smoke test below) before blaming the key.
 
 ## Smoke test (key identification)
 
 `identifyKey` verifies a key by pinging each candidate provider with a cheap, read-only request (no
-token spend): OpenCode-Go `GET /zen/go/v1/usage`, CommandCode `GET /alpha/billing/subscriptions` (which
-also reports the subscription plan). `200` = valid, `401/403` = rejected, network error = inconclusive.
+token spend): OpenCode-Go `GET /zen/go/v1/usage`, CommandCode `GET /alpha/billing/subscriptions` (a
+`200` also yields `data.planId`). `200` = valid, `401/403` = rejected, network error = inconclusive.
 The setup wizard uses this to label pasted keys; you can run it yourself:
 
 ```bash

@@ -1,8 +1,6 @@
 # Harness Integration
 
-OpenCode, pi, oh-my-pi (omp) and dsh: the config path each one uses, what `configharness` writes and what a sync replaces.
-
-# OpenCode Integration
+OpenCode, pi, oh-my-pi (omp) and dsh: the config file each one uses, what `configharness` writes and what a sync replaces.
 
 Configure OpenCode to route API requests through the proxy. Edit your OpenCode config file at `~/.config/opencode/opencode.json` (global) or `opencode.json` in your project root:
 
@@ -65,7 +63,7 @@ Select the proxy provider in OpenCode's model picker, or set it as default:
 
 ---
 
-# Multi-Harness Integration (pi, oh-my-pi & dsh)
+## Multi-Harness Integration (pi, oh-my-pi & dsh)
 
 Besides OpenCode, Saros can keep its provider + model config in sync for the `pi`, `oh-my-pi` (`omp`), and DeepSeek Harness (`dsh`) harnesses. They use different config files:
 

@@ -1,8 +1,6 @@
 # Configuration Reference
 
-Every option, the API key format, at-rest encryption and per-provider upstream overrides. Priority is CLI > YAML > env vars > defaults.
-
-# Configuration Reference
+Every option can be set via YAML (`config.yaml`), environment variables or CLI flags, plus the key format and at-rest encryption. Priority is CLI > YAML > env vars > defaults.
 
 Every option can be set via YAML (`config.yaml`), environment variables, or CLI flags. Priority: CLI > YAML > env vars > defaults.
 
@@ -66,6 +64,9 @@ upstreams:
 ```bash
 OPENCODE_GO_KEYS="account1:sk-xxx,cc:user_yyy"
 ```
+
+For how a key of each provider is routed, how the two upstreams differ, and what identifies a key
+before it is trusted, see [Providers](providers.md).
 
 ## API Key Encryption
 

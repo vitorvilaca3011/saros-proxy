@@ -2,8 +2,6 @@
 
 Threat model of the at-rest encryption, reporting a vulnerability and the guarantees Saros does not make.
 
-# Security
-
 For vulnerability reporting, see [SECURITY.md](../SECURITY.md).
 
 ## Threat model for API keys at rest

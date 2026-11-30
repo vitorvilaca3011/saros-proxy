@@ -233,11 +233,12 @@ curl -s http://127.0.0.1:3000/health | jq '.status, (.keys | length)'
 # 3. point a client at it - any OpenAI-compatible tool works
 curl http://127.0.0.1:3000/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"claude-sonnet-4.5","messages":[{"role":"user","content":"ping"}]}'
+  -d '{"model":"glm-5","messages":[{"role":"user","content":"ping"}]}'
 ```
 
-Adding or rotating a key later needs no restart: `saros-proxy keys add`, `keys replace`, `keys disable`
-and `keys rm` rewrite the config in place, and the next request sees the change.
+Adding or rotating a key later is `saros-proxy keys add`, `keys replace`, `keys disable` or `keys rm`.
+They rewrite the config in place and the CLI tells you to run `saros-proxy restart` — nothing
+hot-reloads the pool, so the daemon keeps the keys it booted with until it is restarted.
 
 ---
 
@@ -245,9 +246,9 @@ and `keys rm` rewrite the config in place, and the next request sees the change.
 
 | Document | What is in it |
 |---|---|
-| [Architecture][architecture] | Request lifecycle, usage-weighted rotation, circuit breaker, streaming, concurrency. |
+| [Architecture][architecture] | Request lifecycle, usage-weighted rotation, circuit breaker, streaming, concurrency, and what is deliberately not enforced. |
 | [Configuration][configuration] | Every option, the key format, at-rest encryption, CLI flags. |
-| [Usage][usage] | Request shapes, streaming, model discovery, per-provider pins. |
+| [Usage][usage] | Request shapes, daemon control, model sync, provider pins. |
 | [Harnesses][harnesses] | OpenCode, pi, oh-my-pi and dsh: paths, what `configharness` writes. |
 | [Providers][providers] | OpenCode-Go versus CommandCode: prefixes, quotas, headers, where they differ. |
 | [Difficulties][difficulties] | Symptom to cause to fix: the traps that cost real debugging time. |

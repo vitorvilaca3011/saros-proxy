@@ -2,8 +2,6 @@
 
 What to check, in order, when a request fails or a harness does not see the proxy.
 
-# Troubleshooting
-
 ## Check proxy health
 
 ```bash

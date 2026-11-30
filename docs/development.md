@@ -2,8 +2,6 @@
 
 Running the suite, the gates, the bundle refresh, the project layout and the branch model.
 
-# Development
-
 ## Run tests
 
 ```bash

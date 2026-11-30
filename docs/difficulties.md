@@ -14,8 +14,11 @@ too. Node's `fetch` (undici) refuses the header before sending a byte, so the fa
 network fault, retried on another key, and finally reported as 502.
 
 **Avoided by.** `buildUpstreamHeaders` in `src/proxy.ts` skips hop-by-hop headers and `expect` together.
-If you add a header to that function, keep the skip list intact — a mocked `fetch` never reproduces this,
-so the regression guard is a real `http.createServer` plus a client that sends the header.
+If you add a header to that function, keep the skip list intact. The guard is a unit test
+(`drops Expect: undici refuses the header and the request never reaches upstream` in
+`test/proxy.test.ts`): it builds a `Headers` with `Expect: 100-continue` and asserts the header is gone
+while every other one survives. That is enough because the failure is entirely local — undici throws
+before the first byte, so no server is involved.
 
 ## A `400` that follows the key instead of the request
 
@@ -27,8 +30,10 @@ error names `param: reasoning_effort`.
 succeeds until the request lands on a CommandCode key, and then it fails with a `RequestFault` — which is
 deliberately not retried, because retrying cannot help.
 
-**Avoided by.** Mapping unknown levels to the nearest accepted value at the edge and logging both. The
-evidence lives in the `bodyPrefix` of the `upstream.error` row, not in a stack trace.
+**Avoided by.** Rewriting `reasoning_effort` before the request leaves: known aliases are remapped, a
+value with no alias is removed from the body, and the adjustment is logged
+(`reasoning_effort not accepted upstream, adjusted`, `src/proxy.ts`). A log line, not a stack trace —
+and if a `400` still arrives, `bodyPrefix` on the `upstream.error` row carries the upstream message.
 
 ## `400 MissingSessionID` from opencode.ai
 
@@ -50,7 +55,10 @@ omits it, and forwards a client-supplied value untouched. When probing a credent
 call. `assets/models.json` is the *served* catalogue for `/v1/models` — a different object — so its
 presence proves nothing about the per-provider cache.
 
-**Avoided by.** Answering `no` rather than `maybe` while the cache is cold, and warming it at boot.
+**Avoided by.** Staying non-committal (`maybe`) instead of answering `no` while the cache is cold, and
+warming it in the background on the first affinity question (`modelAffinityByName` in
+`src/providers/commandcode.ts`). Answering `no` there would route a CommandCode-only model away from
+CommandCode for the first seconds after boot.
 
 ## A wall of identical `400`s with no cause in the log
 
@@ -60,9 +68,11 @@ presence proves nothing about the per-provider cache.
 **Cause.** `logUpstreamError` writes `bodyPrefix` only for `kind: 'standard'`. A streaming 4xx arrives
 as `{status, keyLabel, durationMs}` with no reason at all.
 
-**Avoided by.** Reading the client's own saved payloads when a harness keeps them (OMP writes
-`~/.omp/logs/http-400-requests/*.json` with the full request body and the upstream message), and by
-logging the body on the streaming branch too — redacted exactly like the standard one.
+**Avoided by.** `SAROS_CAPTURE_4XX=1`, which writes the full request and response of a 4xx under the
+state dir (`captureFailedRequest` in `src/proxy.ts`), and by reading the client's own saved payloads
+when a harness keeps them (OMP writes `~/.omp/logs/http-400-requests/*.json`). The gap is still there:
+the streaming branch logs `{status, kind, durationMs}` and no body. Treat that as a known limitation of
+the log, not as evidence that the upstream said nothing.
 
 ## A reasoning model answers with empty content
 
