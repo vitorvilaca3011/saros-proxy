@@ -18,7 +18,7 @@ Commands:
   setup                                      Run interactive setup wizard
   sync-models                                Sync new models from upstream into enabled harnesses
   sync-upstream                              Deprecated alias for sync-models
-  configharness [omp|ohmypi] [pi] [oc|opencode] [dsh]  Add harnesses; --remove <h> / --clear to disable
+  configharness [omp|ohmypi] [pi] [oc|opencode] [dsh]  Enable and configure harnesses (--remove <h> / --clear to disable)
   probe [model-id]                           Test model capabilities (liveness, reasoning, tools)
   usage                                      Show per-key quota usage and most-used models
   update [--check] [--yes] [--force]         Update a global npm, pnpm or yarn install and restart the proxy

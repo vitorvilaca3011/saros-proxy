@@ -2,20 +2,20 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, dev]
     paths-ignore:
       - '*.md'
       - 'docs/**'
       - 'LICENSE'
   pull_request:
-    branches: [master]
+    branches: [master, dev]
     paths-ignore:
       - '*.md'
       - 'docs/**'
       - 'LICENSE'
-      # The weekly models-refresh workflow opens a data-only PR. It is opened
-      # with GITHUB_TOKEN, so its checks cannot report reliably; the catalog is
-      # validated by the suite that runs on master after the merge.
+      # The weekly models-refresh workflow opens this file-only PR against dev.
+      # CI skips it as data-only; the catalog is validated by the full suite on
+      # the push run after the merge.
       - 'assets/models.json'
 
 permissions:
@@ -184,7 +184,7 @@ jobs:
 
       - name: Upload gitleaks SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: gitleaks.sarif
 
@@ -202,7 +202,7 @@ jobs:
         # (SonarQube Cloud or self-hosted server). Step env is evaluated
         # before `if`, so empty secrets gate the step.
         if: ${{ env.SONAR_TOKEN != '' && env.SONAR_HOST_URL != '' }}
-        uses: SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4 # v8.5.0
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
@@ -218,14 +218,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: javascript-typescript
           queries: security-and-quality
           # JS/TS extractor needs no build — avoids a redundant npm ci in this job
           build-mode: none
 
-      - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
 
   docker-smoke:
     name: Docker image runs, not just builds

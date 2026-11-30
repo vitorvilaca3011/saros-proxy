@@ -255,6 +255,52 @@ describe('key failure reporting', () => {
     expect(state.keys[0].lastError?.detail).toContain('[redacted-key]');
   });
 
+  it('uses a top-level JSON message and drops the rest of the payload', () => {
+    const state = makeState(1);
+    markKeyFailed(state, 'alpha', 'KeyFault', {
+      status: 500,
+      body: JSON.stringify({ message: 'quota exceeded', account: 'acct-42' }),
+    });
+    expect(state.keys[0].lastError?.detail).toBe('quota exceeded');
+  });
+
+  it('uses a JSON string body as the detail', () => {
+    const state = makeState(1);
+    markKeyFailed(state, 'alpha', 'KeyFault', {
+      status: 401,
+      body: JSON.stringify('invalid api key'),
+    });
+    expect(state.keys[0].lastError?.detail).toBe('invalid api key');
+  });
+
+  it('falls back when a JSON string body is only whitespace', () => {
+    const state = makeState(1);
+    markKeyFailed(state, 'alpha', 'KeyFault', {
+      status: 401,
+      body: JSON.stringify('   '),
+    });
+    expect(state.keys[0].lastError?.detail).toBe('upstream error');
+  });
+
+  it('caps the detail at 200 characters', () => {
+    const state = makeState(1);
+    markKeyFailed(state, 'alpha', 'KeyFault', {
+      status: 500,
+      body: JSON.stringify({ message: 'x'.repeat(250) }),
+    });
+    expect(state.keys[0].lastError?.detail).toHaveLength(200);
+  });
+
+  it('redacts credentials in a JSON string body', () => {
+    const state = makeState(1);
+    markKeyFailed(state, 'alpha', 'KeyFault', {
+      status: 401,
+      body: JSON.stringify('Incorrect API key provided: sk-leaked-key-abcdef123456'),
+    });
+    expect(state.keys[0].lastError?.detail).not.toContain('sk-leaked-key-abcdef123456');
+    expect(state.keys[0].lastError?.detail).toContain('[redacted-key]');
+  });
+
   it('keeps the last error after a success but clears the disable', () => {
     const state = makeState(1);
     markKeyFailed(state, 'alpha', 'KeyFault', { status: 401 });

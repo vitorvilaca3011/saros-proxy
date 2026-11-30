@@ -96,6 +96,24 @@ export function getDefaultConfigPath(): string {
 }
 
 /**
+ * Directory for saros state files: `getSarosDir()` with the legacy fallback
+ * used when no home is determinable. Keeps CLI modules importable in a
+ * headless environment instead of failing at module load.
+ *
+ * The fallback is the expression the daemon used historically. It is built
+ * from `homedir()`, so with NO home at all it is RELATIVE
+ * (`join('', '.config', 'saros')`) and a writer would create it below the
+ * process CWD. That is a last-resort headless path, not a normal install.
+ */
+export function resolveSarosStateDir(): string {
+  try {
+    return getSarosDir();
+  } catch {
+    return join(homedir(), '.config', 'saros');
+  }
+}
+
+/**
  * Parse --key value pairs from process.argv.
  */
 function parseCliArgs(): Record<string, string> {

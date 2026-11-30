@@ -56,6 +56,13 @@ import {
 const CANONICAL_CHAT_BASE = '/zen/go/v1';
 
 /**
+ * HTTP statuses whose responses must carry no body. The Fetch spec rejects a
+ * non-null body for these, so a 204/205/304 from the upstream would otherwise
+ * turn into a thrown Response and a 502.
+ */
+const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
+
+/**
  * Resolve the upstream URL for one attempt: per-provider base URL + path
  * remapping. Clients always speak canonical saros routes (/zen/go/v1/<rest>,
  * the opencode-go shape); requests routed to a provider with a different
@@ -281,7 +288,7 @@ export function prepareOutboundRequest(
   provider: KeyProvider,
   options: { wantsStreamUsage: boolean; clientSessionId?: string },
 ): OutboundRequest {
-  const parsed = parseRequestBody(bodyText);
+  const parsed = parseJsonBody(bodyText).value;
   if (!parsed) return { bodyText };
   let changed = false;
 
@@ -490,16 +497,28 @@ export function isStreamingRequest(bodyText: string): boolean {
   }
 }
 
-/** Single JSON parse of a request body; null on invalid/missing input. */
-function parseRequestBody(bodyText: string): Record<string, unknown> | null {
-  if (!bodyText) return null;
+interface ParsedJsonBody {
+  /** Object payload; null for empty, malformed or valid non-object JSON. */
+  value: Record<string, unknown> | null;
+  /** True only when a non-empty body failed JSON.parse. */
+  malformed: boolean;
+}
+
+/**
+ * Parse a body once and expose both results. The request path needs the
+ * malformed flag (JSON content-type rejection) and the object payload
+ * (streaming detection, model tracking); parsing a 10 MB body twice is waste.
+ */
+function parseJsonBody(bodyText: string): ParsedJsonBody {
+  if (!bodyText) return { value: null, malformed: false };
   try {
     const parsed = JSON.parse(bodyText) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    const value = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : null;
+    return { value, malformed: false };
   } catch {
-    return null;
+    return { value: null, malformed: true };
   }
 }
 
@@ -651,7 +670,10 @@ async function executeSingleAttempt(attempt: number, ctx: RetryContext): Promise
   const attemptStarted = Date.now();
   try {
     const response = await fetchWithTimeout(upstreamUrl, fetchOptions, ctx.config.requestTimeoutMs);
-    if (response.ok) {
+    // Null-body statuses (204/205/304) are successful responses even though
+    // `ok` is false for 304; they must reach the success handler, which builds
+    // the bodyless Response the Fetch spec requires.
+    if (response.ok || NULL_BODY_STATUSES.has(response.status)) {
       logger.info(
         {
           evt: 'upstream.response',
@@ -1133,18 +1155,29 @@ const standardSuccessHandler: SuccessHandler = async (response, state, requestId
   // Non-streaming bodies report the request's token usage at the top level
   // (OpenAI shape); recording it is what makes `saros-proxy usage` show real
   // consumption for providers with no quota API (CommandCode).
-  recordKeyTokens(keyLabel, parseRequestBody(responseBody)?.usage);
+  recordKeyTokens(keyLabel, parseJsonBody(responseBody).value?.usage);
   const downstreamHeaders = buildDownstreamHeaders(response.headers);
   downstreamHeaders.set('X-Proxy-Key-Label', keyLabel);
   downstreamHeaders.set('X-Proxy-Request-Id', requestId);
   downstreamHeaders.set('X-Proxy-Provider', provider);
-  return new Response(responseBody, {
+  return new Response(NULL_BODY_STATUSES.has(response.status) ? null : responseBody, {
     status: response.status,
     headers: downstreamHeaders,
   });
 };
 
 const streamingSuccessHandler: SuccessHandler = async (response, state, requestId, keyLabel, provider) => {
+  const responseHeaders = buildDownstreamHeaders(response.headers);
+  responseHeaders.set('X-Proxy-Key-Label', keyLabel);
+  responseHeaders.set('X-Proxy-Request-Id', requestId);
+  responseHeaders.set('X-Proxy-Provider', provider);
+
+  // A streaming request can still receive a bodyless success (204/205/304):
+  // pass the status through instead of inventing an SSE stream or a 502.
+  if (NULL_BODY_STATUSES.has(response.status)) {
+    return new Response(null, { status: response.status, headers: responseHeaders });
+  }
+
   if (!response.body) {
     logger.error({ requestId, keyLabel }, 'Streaming response missing body');
     return new Response(
@@ -1153,13 +1186,9 @@ const streamingSuccessHandler: SuccessHandler = async (response, state, requestI
     );
   }
   const wrappedStream = wrapStreamWithErrorDetection(response.body, state, requestId, keyLabel);
-  const responseHeaders = buildDownstreamHeaders(response.headers);
   responseHeaders.set('content-type', 'text/event-stream');
   responseHeaders.set('cache-control', 'no-cache');
   responseHeaders.set('connection', 'keep-alive');
-  responseHeaders.set('X-Proxy-Key-Label', keyLabel);
-  responseHeaders.set('X-Proxy-Request-Id', requestId);
-  responseHeaders.set('X-Proxy-Provider', provider);
   return new Response(wrappedStream, { status: 200, headers: responseHeaders });
 };
 
@@ -1507,10 +1536,27 @@ export function createProxyApp(config: ProxyConfig): Hono {
       return c.json({ error: 'Request body too large', requestId }, 413);
     }
 
+    // One parse serves the malformed-JSON guard, streaming detection and
+    // model tracking.
+    const parsedBodyResult = parseJsonBody(bodyText);
+
+    // A body declared as JSON but not parseable cannot be forwarded: it would
+    // reach the upstream as-is and come back as a provider-specific 400. Other
+    // content types (multipart audio uploads, octet-stream) are deliberately
+    // forwarded untouched. Rejecting here happens before any key is selected
+    // or usage probe runs.
+    const contentType = c.req.header('content-type') ?? '';
+    if (/^application\/(?:[\w.+-]+\+)?json\b/i.test(contentType) && parsedBodyResult.malformed) {
+      logger.warn(
+        { evt: 'request.invalid_json', requestId, method, path, bodyLength: bodyText.length },
+        'Rejected request with malformed JSON body',
+      );
+      return c.json({ error: 'Invalid JSON body', requestId }, 400);
+    }
+
     maybeRefreshUsage(state, config);
 
-    // Parse once: used for both streaming detection and model tracking
-    const parsedBody = parseRequestBody(bodyText);
+    const parsedBody = parsedBodyResult.value;
 
     // Track most-used models for `saros-proxy usage` (best-effort)
     if (parsedBody) {

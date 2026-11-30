@@ -11,8 +11,8 @@ import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import * as fs from 'node:fs';
 
-// Hermetic homedir: getModelsJsonPath() must resolve inside the per-test temp
-// dir, otherwise a real ~/.config/saros/models.json consumes queued
+// Hermetic state dir: getModelsJsonPath() must resolve inside the per-test
+// temp dir, otherwise a real ~/.config/saros/models.json consumes queued
 // readFileSync mocks and breaks the error-path scenarios below.
 const mockHomeRef = vi.hoisted(() => ({ home: '' }));
 vi.mock('node:os', async (importOriginal) => {
@@ -43,6 +43,9 @@ describe('opencode-config error paths', () => {
   beforeEach(() => {
     tmpDir = mkdtempSync(`${tmpdir()}${sep}opencode-config-err-`);
     mockHomeRef.current = tmpDir;
+    // models.json resolves through the OS-native state dir, not homedir.
+    process.env.XDG_CONFIG_HOME = join(tmpDir, '.config');
+    process.env.LOCALAPPDATA = join(tmpDir, '.config');
     // The bundled catalog is read once per process and cached. Warm it here:
     // otherwise its one-time readFileSync would consume a queued per-test mock
     // that belongs to the opencode config read.
@@ -218,7 +221,14 @@ describe('opencode-config error paths', () => {
     const configPath = join(tmpDir, 'opencode.json');
     fs.writeFileSync(
       configPath,
-      JSON.stringify({ provider: { 'saros-proxy': { options: {} } } }),
+      JSON.stringify({
+        provider: {
+          'saros-proxy': {
+            npm: '@ai-sdk/openai-compatible',
+            options: { baseURL: 'http://127.0.0.1:3000/zen/go/v1' },
+          },
+        },
+      }),
       'utf-8',
     );
 
@@ -256,7 +266,18 @@ describe('opencode-config error paths', () => {
 
   it('sync returns error on verify failure when no backup can be restored', () => {
     const configPath = join(tmpDir, 'opencode.json');
-    const existing = JSON.stringify({ provider: { 'saros-proxy': {} } }, null, 2);
+    const existing = JSON.stringify(
+      {
+        provider: {
+          'saros-proxy': {
+            npm: '@ai-sdk/openai-compatible',
+            options: { baseURL: 'http://127.0.0.1:3000/zen/go/v1' },
+          },
+        },
+      },
+      null,
+      2,
+    );
     fs.writeFileSync(configPath, existing, 'utf-8');
 
     // Prevent the backup from being created so the restore branch has
@@ -302,7 +323,14 @@ describe('opencode-config error paths', () => {
   it('sync restores from backup and returns error when verify read fails', () => {
     const configPath = join(tmpDir, 'opencode.json');
     const existing = JSON.stringify(
-      { provider: { 'saros-proxy': { options: {} } } },
+      {
+        provider: {
+          'saros-proxy': {
+            npm: '@ai-sdk/openai-compatible',
+            options: { baseURL: 'http://127.0.0.1:3000/zen/go/v1' },
+          },
+        },
+      },
       null,
       2,
     );
@@ -326,7 +354,18 @@ describe('opencode-config error paths', () => {
 
   it('sync restores from backup and returns error when verify parse fails', () => {
     const configPath = join(tmpDir, 'opencode.json');
-    const existing = JSON.stringify({ provider: { 'saros-proxy': {} } }, null, 2);
+    const existing = JSON.stringify(
+      {
+        provider: {
+          'saros-proxy': {
+            npm: '@ai-sdk/openai-compatible',
+            options: { baseURL: 'http://127.0.0.1:3000/zen/go/v1' },
+          },
+        },
+      },
+      null,
+      2,
+    );
     fs.writeFileSync(configPath, existing, 'utf-8');
 
     // First read (initial load) returns the valid existing content.

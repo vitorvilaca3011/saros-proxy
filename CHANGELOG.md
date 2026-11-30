@@ -7,6 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-11-30
+
+### Added
+
+- **`keys add`, `keys replace`, `keys enable`, `keys disable` and `keys rm`.** The
+  config used to be editable only by hand or by re-running `setup`, which rewrites
+  the file from scratch. Every command edits the YAML in place — comments, key
+  order and unrelated fields survive — and writes through a temp file and a
+  rename, keeping a byte-identical `.backup` beside the real target when
+  `config.yaml` is a symlink.
+- **The `add`/`replace` path never takes a secret from argv.** The key is read
+  from a hidden TTY prompt or from the first line of `--key-stdin`; a positional
+  key is refused as a usage error, because argv is visible in `ps` and in shell
+  history. Encryption follows the file's own posture: a config that already
+  holds `enc:v1:` envelopes seals the new key (after proving the passphrase
+  opens an existing envelope, so a typo cannot brick the next boot), and a
+  plaintext config writes plaintext with the same warning the boot prints.
+  `--plaintext` and `--encrypt` are explicit overrides.
+- **`configharness <harness>` now configures the harness instead of only
+  enabling it.** It creates the config file, its directories and the
+  `saros-proxy` provider stub with the bundled model list, then prints
+  `✓ <harness> configured at <path>`; a harness it could not configure makes the
+  command exit 1 naming every one. An existing but empty provider is completed;
+  a non-empty provider without an endpoint is rejected instead of receiving a
+  model list it cannot serve.
+- **JSON-typed request bodies that are not valid JSON are rejected locally
+  with `400 {"error":"Invalid JSON body","requestId":...}`** before any key is
+  selected or usage probe runs. Bodies declared as another content type
+  (multipart audio uploads, octet-stream) keep being forwarded untouched.
+
+### Changed
+
+- **Every saros state file lives in the OS-native state directory.**
+  `harnesses.json`, `probe-cache.json` and `models.json` now resolve through
+  `getSarosDir()` (`%LOCALAPPDATA%\saros` on Windows, `$XDG_CONFIG_HOME/saros` —
+  `~/.config/saros` by default — elsewhere), next to `config.yaml`, `daemon.log`
+  and `daemon.pid`. The daemon used to seed `models.json` under
+  `%USERPROFILE%\.config\saros` on Windows while the rest of the installation
+  lived under `%LOCALAPPDATA%`.
+
+### Fixed
+
+- **Upgrading keeps the harness selection.** If the new `harnesses.json` is
+  missing and the pre-fix `~/.config/saros/harnesses.json` exists at a different
+  path, it is copied once into the state directory with a warning naming both
+  paths. The legacy file is kept; the second boot does nothing.
+- **Null-body upstream statuses (`204`/`205`/`304`) are passed through instead
+  of becoming `502`/`503`.** The response builder attached an empty-string body
+  to a null-body status, which the Fetch spec rejects; on `dev` that surfaced
+  as a `503` after a single attempt (the success path had already completed the
+  request, so the retry selected no key). `304` never reached the success
+  handler at all because `response.ok` is false for it: it was classified as
+  `server`, penalising the key, and answered `502` with two keys or `503` with
+  one.
+- **The `keys[].detail` field of the 503/502 diagnosis carries only the
+  provider's error message, not the raw upstream payload.** Extra fields in an
+  upstream body (account data, request echoes) no longer reach another client;
+  credential-shaped text is still redacted.
+- **A `--provider` that contradicts the credential's prefix is refused.** The
+  requested provider used to win over the prefix the key itself proves
+  (`--provider commandcode` with an `oc_sk_…` key wrote and routed to the wrong
+  upstream); the command now exits 1 naming both, and `keys encrypt` re-pins a
+  contradicting plaintext entry instead of sealing it as it stands.
+- **A key of exactly 20 characters is masked in logs.** `maskKey` kept the raw
+  value for anything at or under 20 characters, while `isValidApiKey` accepts
+  keys from 20 up — so a valid `user_…` credential was printed whole.
+
 ## [1.4.1] - 2026-11-24
 
 ### Fixed
@@ -827,7 +894,8 @@ First stable release. The public surface — the `/v1/*` and `/zen/go/v1/*` rout
 - Hop-by-hop header sanitization
 - Non-root Docker user
 
-[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.3.4...HEAD
+[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.3.4...v1.4.0
 [1.3.4]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.3.3...v1.3.4

@@ -233,6 +233,36 @@ describe('OpenCode Config Integration', () => {
       expect(result.error).toContain('invalid JSON');
     });
 
+    it('rejects a top-level array and leaves the file untouched', () => {
+      const configPath = join(tmpDir, 'opencode.json');
+      writeFileSync(configPath, '[]', 'utf-8');
+
+      const result = updateOpencodeConfig(3000, { configPath });
+
+      expect(result.success).toBe(false);
+      expect(result.path).toBe(configPath);
+      expect(result.error).toContain(configPath);
+      expect(result.error).toContain('must be a JSON object');
+      expect(readFileSync(configPath, 'utf-8')).toBe('[]');
+      expect(existsSync(`${configPath}.backup`)).toBe(false);
+    });
+
+    it('rejects a malformed provider container and leaves the file untouched', () => {
+      const configPath = join(tmpDir, 'opencode.json');
+      for (const value of ['x', null]) {
+        const original = JSON.stringify({ provider: value, keep: 1 });
+        writeFileSync(configPath, original, 'utf-8');
+
+        const result = updateOpencodeConfig(3000, { configPath });
+
+        expect(result.success).toBe(false);
+        expect(result.path).toBe(configPath);
+        expect(result.error).toContain('malformed "provider"');
+        expect(result.error).toContain(configPath);
+        expect(readFileSync(configPath, 'utf-8')).toBe(original);
+      }
+    });
+
     it('uses correct port in baseURL', () => {
       const configPath = join(tmpDir, 'opencode.json');
 
@@ -502,8 +532,10 @@ describe('OpenCode Config Integration', () => {
   // -----------------------------------------------------------------------
 
   describe('getModelsJsonPath', () => {
-    it('returns models.json path under the home config dir', () => {
+    it('returns models.json in the saros state dir', () => {
       vi.mocked(homedir).mockReturnValue(tmpDir);
+      process.env.XDG_CONFIG_HOME = join(tmpDir, '.config');
+      process.env.LOCALAPPDATA = join(tmpDir, '.config');
 
       expect(getModelsJsonPath()).toBe(join(tmpDir, '.config', 'saros', 'models.json'));
     });
@@ -547,6 +579,8 @@ describe('OpenCode Config Integration', () => {
 
     it('loads from default models.json path when no path given', () => {
       vi.mocked(homedir).mockReturnValue(tmpDir);
+      process.env.XDG_CONFIG_HOME = join(tmpDir, '.config');
+      process.env.LOCALAPPDATA = join(tmpDir, '.config');
       const modelsPath = join(tmpDir, '.config', 'saros', 'models.json');
       const models = { 'gpt-test': { name: 'GPT Test' } };
       mkdirSync(dirname(modelsPath), { recursive: true });
@@ -565,14 +599,20 @@ describe('OpenCode Config Integration', () => {
       'gpt-test': { name: 'GPT Test', id: 'gpt-test' },
     });
 
-    it('returns error when config file does not exist', () => {
+    it('creates a complete config when the file does not exist', () => {
       const configPath = join(tmpDir, 'missing', 'opencode.json');
 
-      const result = syncModelsToOpencodeConfig({ configPath });
+      const result = syncModelsToOpencodeConfig({ configPath, port: 3999 });
 
-      expect(result.success).toBe(false);
-      expect(result.error).toContain('not found');
-      expect(result.error).toContain(configPath);
+      expect(result.success).toBe(true);
+      expect(result.created).toBe(true);
+      expect(result.path).toBe(configPath);
+      const content = JSON.parse(readFileSync(configPath, 'utf-8'));
+      expect(content.provider['saros-proxy'].npm).toBe('@ai-sdk/openai-compatible');
+      expect(content.provider['saros-proxy'].options.baseURL).toBe(
+        'http://127.0.0.1:3999/zen/go/v1',
+      );
+      expect(Object.keys(content.provider['saros-proxy'].models).length).toBeGreaterThan(0);
     });
 
     it('syncs models into existing config preserving everything else', () => {
@@ -580,7 +620,11 @@ describe('OpenCode Config Integration', () => {
       const existing = {
         provider: {
           openai: { npm: '@ai-sdk/openai' },
-          'saros-proxy': { options: { baseURL: 'http://old:3000/v1' }, extra: 1 },
+          'saros-proxy': {
+            npm: '@ai-sdk/openai-compatible',
+            options: { baseURL: 'http://old:3000/v1' },
+            extra: 1,
+          },
         },
         plugins: ['x'],
       };
@@ -601,14 +645,18 @@ describe('OpenCode Config Integration', () => {
       expect(existsSync(`${configPath}.backup`)).toBe(true);
     });
 
-    it('returns error when config has no provider section', () => {
+    it('creates the provider when the config has no provider section', () => {
       const configPath = join(tmpDir, 'opencode.json');
       writeFileSync(configPath, '{"plugins": []}', 'utf-8');
 
-      const result = syncModelsToOpencodeConfig({ configPath });
+      const result = syncModelsToOpencodeConfig({ configPath, port: 3999 });
 
-      expect(result.success).toBe(false);
-      expect(result.error).toContain('no "provider"');
+      expect(result.success).toBe(true);
+      const content = JSON.parse(readFileSync(configPath, 'utf-8'));
+      expect(content.plugins).toEqual([]);
+      expect(content.provider['saros-proxy'].options.baseURL).toBe(
+        'http://127.0.0.1:3999/zen/go/v1',
+      );
     });
 
     it('returns error when saros-proxy is a string', () => {
@@ -622,7 +670,7 @@ describe('OpenCode Config Integration', () => {
       const result = syncModelsToOpencodeConfig({ configPath });
 
       expect(result.success).toBe(false);
-      expect(result.error).toContain('missing or malformed');
+      expect(result.error).toContain('malformed');
     });
 
     it('returns error when saros-proxy is an array', () => {
@@ -632,14 +680,27 @@ describe('OpenCode Config Integration', () => {
       const result = syncModelsToOpencodeConfig({ configPath });
 
       expect(result.success).toBe(false);
-      expect(result.error).toContain('missing or malformed');
+      expect(result.error).toContain('malformed');
+    });
+
+    it('rejects a non-empty provider without npm/options.baseURL', () => {
+      const configPath = join(tmpDir, 'opencode.json');
+      const original = JSON.stringify({ provider: { 'saros-proxy': { options: {} } } });
+      writeFileSync(configPath, original, 'utf-8');
+
+      const result = syncModelsToOpencodeConfig({ configPath });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('has no npm or options.baseURL');
+      expect(result.error).toContain(configPath);
+      expect(readFileSync(configPath, 'utf-8')).toBe(original);
     });
 
     it('reads .jsonc config with comments', () => {
       const configPath = join(tmpDir, 'opencode.jsonc');
       writeFileSync(
         configPath,
-        '{\n  // comment\n  "provider": {\n    "saros-proxy": { "options": {} } /* keep */\n  }\n}',
+        '{\n  // comment\n  "provider": {\n    "saros-proxy": {\n      "npm": "@ai-sdk/openai-compatible",\n      "options": { "baseURL": "http://127.0.0.1:3000/zen/go/v1" }\n    } /* keep */\n  }\n}',
         'utf-8',
       );
 

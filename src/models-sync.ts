@@ -7,9 +7,14 @@
  */
 
 import { constants, existsSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
-import { getDefaultOpencodeConfigPath, stripJsoncComments } from './cli/opencode-config.js';
-import { getModelsList } from './models-fetcher.js';
-import { MODELS_DEV_PROVIDER_ID } from './constants.js';
+import {
+  getDefaultOpencodeConfigPath,
+  hasOpencodeEndpoint,
+  readOpencodeConfigFile,
+  updateOpencodeConfig,
+} from './cli/opencode-config.js';
+import { asRecord, isEmptyRecord } from './cli/config-shape.js';
+import { DEFAULT_PORT, MODELS_DEV_PROVIDER_ID } from './constants.js';
 import {
   extractProviderModels,
   fetchModelsDevProvider,
@@ -17,6 +22,7 @@ import {
   resetModelsDevCache,
 } from './models-dev.js';
 import { loadModelsCatalog } from './models-catalog.js';
+import { getModelsList } from './models-fetcher.js';
 import { ensureEffortLadder } from './model-ladder.js';
 import { logger } from './logger.js';
 import type { ProxyConfig } from './config.js';
@@ -204,21 +210,11 @@ export function buildMinimalStub(
 export function getModelsFromOpencodeConfig(configPath: string): string[] {
   try {
     if (!existsSync(configPath)) return [];
-
-    const raw = readFileSync(configPath, 'utf-8');
-    const clean = configPath.endsWith('.jsonc') ? stripJsoncComments(raw) : raw;
-    const config = JSON.parse(clean) as Record<string, unknown>;
-
-    const provider = config.provider as Record<string, unknown> | undefined;
-    if (!provider) return [];
-
-    const sarosProvider = provider['saros-proxy'] as Record<string, unknown> | undefined;
-    if (!sarosProvider || typeof sarosProvider !== 'object') return [];
-
-    const models = sarosProvider.models as Record<string, unknown> | undefined;
-    if (!models || typeof models !== 'object') return [];
-
-    return Object.keys(models);
+    const config = readOpencodeConfigFile(configPath);
+    const provider = asRecord(config.provider);
+    const sarosProvider = asRecord(provider?.['saros-proxy']);
+    const models = asRecord(sarosProvider?.models);
+    return models ? Object.keys(models) : [];
   } catch {
     return [];
   }
@@ -228,21 +224,28 @@ export function getModelsFromOpencodeConfig(configPath: string): string[] {
  * Add missing model stubs to the saros-proxy.models map in opencode.json.
  *
  * 1. Reads the config file.
- * 2. Ensures `saros-proxy` provider exists.
+ * 2. Ensures the `saros-proxy` provider exists and has an endpoint.
  * 3. Creates a `.backup` copy.
  * 4. Merges `buildMinimalStub(id)` for each missing ID.
  * 5. Writes the updated JSON.
  * 6. Validates the written file — restores from backup on failure.
  *
+ * A missing or empty provider is created through the setup path
+ * (`updateOpencodeConfig`), so syncing never writes a model list into a
+ * provider that cannot reach the proxy. A non-empty provider without `npm`
+ * and `options.baseURL` is user-owned: the sync fails naming the file.
+ *
  * @param configPath — Path to opencode.json
  * @param missingIds — Model IDs to add
  * @param modelsDevMetadata — Optional models.dev metadata (passed to buildMinimalStub)
+ * @param port — Proxy port used when the provider must be created
  * @returns Result with success status and optional error message
  */
 export function addMissingModelsToOpencodeConfig(
   configPath: string,
   missingIds: string[],
   modelsDevMetadata?: Record<string, Record<string, unknown>>,
+  port: number = DEFAULT_PORT,
 ): OpencodeConfigResult {
   try {
     if (!existsSync(configPath)) {
@@ -253,38 +256,68 @@ export function addMissingModelsToOpencodeConfig(
     }
 
     let config: Record<string, unknown>;
-
     try {
-      const raw = readFileSync(configPath, 'utf-8');
-      const clean = configPath.endsWith('.jsonc') ? stripJsoncComments(raw) : raw;
-      config = JSON.parse(clean) as Record<string, unknown>;
+      config = readOpencodeConfigFile(configPath);
     } catch {
       return {
         success: false,
-        error: 'Existing opencode config contains invalid JSON/JSONC',
+        path: configPath,
+        error: `Existing opencode config at ${configPath} contains invalid JSON/JSONC or is not a JSON object`,
       };
     }
 
-    const provider = config.provider as Record<string, unknown> | undefined;
-    if (!provider) {
-      return { success: false, error: 'Config has no "provider" section' };
-    }
-
-    const sarosProvider = provider['saros-proxy'];
-    if (!sarosProvider || typeof sarosProvider !== 'object' || Array.isArray(sarosProvider)) {
+    const rawProvider = config.provider;
+    let provider = asRecord(rawProvider);
+    if (rawProvider !== undefined && !provider) {
       return {
         success: false,
+        path: configPath,
+        error: `opencode config at ${configPath} has a malformed "provider" section`,
+      };
+    }
+    let rawSaros = provider?.['saros-proxy'];
+    let sarosObj = asRecord(rawSaros);
+    if (rawSaros !== undefined && !sarosObj) {
+      return {
+        success: false,
+        path: configPath,
+        error: 'saros-proxy provider config is malformed',
+      };
+    }
+
+    // Missing or empty provider: the setup path writes the full shape, then
+    // the upstream models it does not know yet are added below.
+    if (!provider || !sarosObj || isEmptyRecord(sarosObj)) {
+      const seeded = updateOpencodeConfig(port, { configPath });
+      if (!seeded.success) return seeded;
+      logger.info('opencode: created saros-proxy provider in %s', configPath);
+      config = readOpencodeConfigFile(configPath);
+      provider = asRecord(config.provider);
+      rawSaros = provider?.['saros-proxy'];
+      sarosObj = asRecord(rawSaros);
+    }
+
+    if (!sarosObj) {
+      return {
+        success: false,
+        path: configPath,
         error: 'saros-proxy provider config is missing or malformed',
+      };
+    }
+    if (!hasOpencodeEndpoint(sarosObj)) {
+      return {
+        success: false,
+        path: configPath,
+        error: `opencode provider saros-proxy in ${configPath} has no npm or options.baseURL`,
       };
     }
 
     // Ensure models field exists
-    const sarosObj = sarosProvider as Record<string, unknown>;
-    if (!sarosObj.models || typeof sarosObj.models !== 'object' || Array.isArray(sarosObj.models)) {
+    if (!asRecord(sarosObj.models)) {
       sarosObj.models = {};
     }
 
-    const models = sarosObj.models as Record<string, unknown>;
+    const models = asRecord(sarosObj.models) ?? {};
 
     let changed = false;
 
@@ -414,7 +447,7 @@ export async function syncOpencodeModelsWithUpstream(
     );
   }
 
-  return addMissingModelsToOpencodeConfig(path, missingIds, devMetadata);
+  return addMissingModelsToOpencodeConfig(path, missingIds, devMetadata, config.port);
 }
 
 // ---------------------------------------------------------------------------

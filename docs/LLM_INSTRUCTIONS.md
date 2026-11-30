@@ -224,8 +224,8 @@ Passphrase sources, first match wins: `SAROS_PASSPHRASE`, then the OS store
 (`secret-tool` on Linux, `security` on macOS, DPAPI on Windows), then a hidden
 TTY prompt in foreground `serve` only. A config with `enc:v1:` keys and no
 source exits `1` with a message naming all three; a wrong passphrase also exits
-`1` and never prints the key. For systemd use `systemd-creds` (see README
-"API Key Encryption"). The legacy `enc:scrypt:…` + `OPENCODE_GO_ENCRYPTION_KEY`
+`1` and never prints the key. For systemd use `systemd-creds` (see
+`docs/configuration.md`, "API Key Encryption"). The legacy `enc:scrypt:…` + `OPENCODE_GO_ENCRYPTION_KEY`
 path still decrypts with a warning.
 
 If encryption was NOT chosen:
@@ -258,7 +258,7 @@ keys:
 
 **Note:** The daemon child runs with `NODE_ENV=production` (JSON logging). Its stdout and stderr are appended to `~/.config/saros/daemon.log` (the same descriptor for both, so no pipe is left without a reader once the launcher exits), which rotates at start (10 MB → `daemon.log.1`, five kept) and carries an `evt:"boot"` line (version, config path, port, key labels) — that is where to look when the daemon "starts" but nothing works; a startup failure is reported from the log tail this boot wrote. For a foreground run the CLI renders one human line per record (`·` info, `⚠` warn, `✗` error); set `SAROS_LOG_JSON=1` to force NDJSON in any mode.
 
-2xx responses served by an upstream key carry `X-Proxy-Request-Id`, `X-Proxy-Key-Label` and `X-Proxy-Provider` (the key's configured provider: `opencode-go` or `commandcode`). For a pinned `model@provider` request the value equals the suffix because the serving key belongs to that provider, not because the header parses the model id. Every other route (`/health`, `/v1/models`, `/debug/recent`, 413/429) and every error response the proxy returns (503 no key, 502 retries exhausted, 502 bodyless stream, forwarded 4xx) carries none, even when a key was involved: correlate through `requestId`; `/debug/recent` still records the `keyLabel`.
+2xx and `304` responses served by an upstream key carry `X-Proxy-Request-Id`, `X-Proxy-Key-Label` and `X-Proxy-Provider` (the key's configured provider: `opencode-go` or `commandcode`). For a pinned `model@provider` request the value equals the suffix because the serving key belongs to that provider, not because the header parses the model id. Every other route (`/health`, `/v1/models`, `/debug/recent`, 400/413/429) and every error response the proxy returns (503 no key, 502 retries exhausted, 502 bodyless stream, forwarded 4xx) carries none, even when a key was involved: correlate through `requestId`; `/debug/recent` still records the `keyLabel`.
 
 Every request emits exactly one `evt:"request.complete"` line (requestId, at, path, model, provider, keyLabel, status, durationMs, stream, attempt); `key.state` explains a key leaving or returning to rotation. `GET /debug/recent` returns the same last 200 entries in memory, oldest first, and never contains keys, headers or bodies; it answers 404 when `SAROS_DEBUG_BUFFER=0`. It is unauthenticated metadata (paths, models, labels, status) intended for loopback — a network-bound deployment exposes those to anyone who can reach the port. `docs/logging.md` is the contract (events, levels, redaction) — read it before diagnosing a request from logs.
 
@@ -285,13 +285,14 @@ saros-proxy autostart
 
 ### 2.6 Harness Config (per harness, if requested)
 
-Saros exposes one OpenAI-compatible endpoint — `http://127.0.0.1:{port}/zen/go/v1` — and every supported harness needs the same two things: a `saros-proxy` provider pointing at it, and the model list Saros writes on sync.
+Saros exposes one OpenAI-compatible endpoint — `http://127.0.0.1:{port}/zen/go/v1` — and every supported harness needs the same two things: a `saros-proxy` provider pointing at it, and a model list. `configharness <h>` does both: it enables the harness and writes the provider stub plus the bundled model list, creating the config file and its directories when they are missing. It prints `✓ <h> configured at <path>` per harness and exits 1 when any requested harness could not be configured.
 
 ```bash
-# Enable one flag per harness the user picked (accepted: oc|opencode, omp|ohmypi, pi, dsh)
+# Enable + configure one flag per harness the user picked
+# (accepted: oc|opencode, omp|ohmypi, pi, dsh)
 saros-proxy configharness oc
 saros-proxy configharness        # show the current selection
-saros-proxy sync-models          # pull the live model list into every selected harness
+saros-proxy sync-models          # refresh every selected harness with the live model list
 ```
 
 Map the Phase 1 answer to the flags, and pass them in one call when more than one applies
@@ -299,18 +300,20 @@ Map the Phase 1 answer to the flags, and pass them in one call when more than on
 
 | Answer | Flag | Config file |
 |---|---|---|
-| OpenCode | `oc` | `~/.config/opencode/opencode.json` (or `.jsonc`) |
+| OpenCode | `oc` | `~/.config/opencode/opencode.jsonc` (or `.json`) |
 | oh-my-pi | `omp` | `~/.omp/agent/models.yml` |
 | pi | `pi` | `~/.pi/agent/models.json` |
 | dsh | `dsh` | `~/.dsh/profiles/web/cordis.patch.yml` |
 | None | — | skip this section entirely, do not run `configharness` |
 
 Only touch the harnesses the user named: `configharness` without flags shows the current selection, and running it with no
-flags must not be used to "reset" anything.
+flags must not be used to "reset" anything. The **stored** selection starts empty, so `configharness pi` enables only pi
+(OpenCode is not added implicitly). Without `harnesses.json`, `sync-models` and the no-flag listing still treat `opencode`
+as the legacy default.
 
-`saros-proxy start` runs the same sync as `sync-models` on boot, logging one line per harness (live catalog, bundled models as the offline fallback), so a daemon install only needs `configharness`. **That sync never creates a harness config**: if the file below does not exist, ask the user to launch that harness once so it writes its own config, then sync. The exception is `saros-proxy setup`, which writes the OpenCode config path it is given — `opencode.jsonc` on new installs — and in non-interactive mode only updates a file that already exists.
+`saros-proxy start` runs the same sync as `sync-models` on boot, logging one line per harness (live catalog, bundled models as the offline fallback), so a daemon install only needs `configharness`. The sync and the boot path create the config file and provider for `pi`, `omp` and `dsh`; for OpenCode only `configharness oc` creates the file (the boot sync updates an existing one). Neither path writes only `models` into a provider that exists but has no usable endpoint: a non-empty provider without a non-blank `baseUrl` (pi/omp/dsh) or without non-blank `npm` + `options.baseURL` (OpenCode) is rejected. `sync-models` and `configharness` exit 1 naming the harness and the config path; the boot sync logs a warning and the daemon keeps running. `saros-proxy setup` writes the OpenCode config path it is given — `opencode.jsonc` on new installs — and in non-interactive mode only updates a file that already exists.
 
-#### OpenCode — `~/.config/opencode/opencode.json` (or `.jsonc`)
+#### OpenCode — `~/.config/opencode/opencode.jsonc` (or `.json`)
 
 ```json
 {
@@ -327,7 +330,7 @@ flags must not be used to "reset" anything.
 }
 ```
 
-OpenCode can also discover models from `/v1/models`, but the synced list is what carries context/output limits and reasoning metadata.
+OpenCode can also discover models from `/v1/models`, but the synced list is what carries context/output limits and reasoning metadata. `configharness oc` creates `opencode.jsonc` and the provider when either is missing; later syncs only add models.
 
 #### oh-my-pi (`omp`) — `~/.omp/agent/models.yml`
 
@@ -344,7 +347,7 @@ providers:
     models: []        # filled by `saros-proxy sync-models`
 ```
 
-If the `saros-proxy` provider is missing, sync creates it with these values; existing fields win, except `compat.supportsReasoningEffort`, which Saros owns (a stale `false` makes the harness drop the wire parameter).
+`configharness omp` creates the file and provider when missing, and completes an empty provider; existing fields win, except `compat.supportsReasoningEffort`, which Saros owns (a stale `false` makes the harness drop the wire parameter). A non-empty provider without `baseUrl` is rejected instead of being used as-is.
 
 #### pi — `~/.pi/agent/models.json`
 
@@ -367,29 +370,33 @@ If the `saros-proxy` provider is missing, sync creates it with these values; exi
 }
 ```
 
-pi has no model discovery for custom providers — the synced `models` array is the only source.
+pi has no model discovery for custom providers — the synced `models` array is the only source. `configharness pi` creates `~/.pi/agent/models.json` (and its directories) with the same stub when the file is missing.
 
 #### DeepSeek Harness (`dsh`) — `~/.dsh/profiles/web/cordis.patch.yml`
 
 dsh keeps providers in a patch layer, and Saros replaces **only** `row.config.providers["saros-proxy"].models` inside the `llm-pi-ai` row:
 
 ```yaml
-- id: llm-pi-ai          # row must already exist
+- id: llm-pi-ai          # created by configharness dsh when absent
   config:
     providers:
-      saros-proxy:       # provider must already exist; point its baseUrl at saros
+      saros-proxy:       # created by configharness dsh when absent
         baseUrl: http://127.0.0.1:{port}/zen/go/v1
+        apiKey: not-used
+        api: openai-completions
         models: []       # replaced on every sync — do not hand-edit
 ```
 
-dsh regenerates `cordis.yml` at boot and keeps this patch file; the sync re-emits the patch's leading comments and replaces only `models`, so keep hand edits out of the `models` block (the rest of the file is round-tripped, not preserved byte for byte). If the `llm-pi-ai` row or the `saros-proxy` provider is missing, sync fails with that exact message instead of creating them.
+**dsh installs:** `configharness dsh` creates `cordis.patch.yml` when it does not exist. If the file already exists, only the `llm-pi-ai` row and the `saros-proxy` provider inside it are created when they are missing; every other row of the array, every other provider, and the leading comment header are preserved. `cordis.yml` is **never** touched — dsh regenerates it at boot.
+
+dsh regenerates `cordis.yml` at boot and keeps this patch file; the sync re-emits the patch's leading comments and replaces only `models`, so keep hand edits out of the `models` block (the rest of the file is round-tripped, not preserved byte for byte). A non-empty `saros-proxy` provider without `baseUrl` is rejected instead of being used as-is.
 
 #### Rules that apply to every harness
 
 - Only `providers["saros-proxy"].models` is replaced; other providers and fields are preserved. Comments are **not**: OpenCode strips JSONC comments on rewrite, pi/omp drop them in the JSON/YAML round-trip, and dsh re-emits only the patch file's leading comments. A `<file>.backup` is written before the first change — dsh refreshes that backup on every sync instead.
 - Static model lists are deliberate: no harness can rediscover reasoning/context/output metadata for a custom provider, and dsh rewrites dynamic config at boot.
-- A harness whose config file is missing is skipped, never created.
-- The selection lives in `~/.config/saros/harnesses.json`; `saros-proxy status` prints which harnesses are enabled.
+- `configharness` creates missing files and providers. `sync-models` can also create them for pi/omp/dsh, but OpenCode needs an existing config; no path (including boot) writes only `models` into a provider that exists without a usable endpoint.
+- The selection lives in the saros state directory next to `config.yaml`: `$XDG_CONFIG_HOME/saros/harnesses.json` on Linux/macOS (default `~/.config/saros/harnesses.json`), `%LOCALAPPDATA%\saros\harnesses.json` on Windows. On upgrade, a legacy `~/.config/saros/harnesses.json` at a different path is copied once into the new location with a warning naming both paths; the legacy file is kept. The bare `saros-proxy` overview prints the selection and each enabled harness's real state (`configured`, `enabled, not configured`, `missing config`).
 
 ### 2.7 Cleanup
 
@@ -430,7 +437,7 @@ Behavior worth telling the user:
 - Mixed pools work transparently: requests always use the OpenCode-Go URL shapes; CommandCode-routed requests are remapped internally (`/zen/go/v1/…` → `/provider/v1/…`).
 - CommandCode-only models (e.g. `claude-*`, vendor-prefixed ids) can appear in synced harness configs as `model@commandcode`.
 - `GET /health` reports per-provider key counts (`providers`) and a per-key `keys` array: `label`, `provider`, `enabled`, `entitled`, `disabledByConfig`, `encrypted`, `consecutiveFailures`, `disabledAt`, `retryAfterMs`, `lastError` (`{status, reason, at}`), `usagePercent` (the monthly percentage of the key's provider budget). `encrypted: true` means the credential arrived as an `enc:v1:` envelope; the ciphertext is never returned. Reasons are `auth` (401), `quota`, `rate_limit` (429) and `server`. Never contains the credential.
-- When every key is unusable the proxy answers `503` with the diagnosis instead of a bare message: `keys[]` (`reason`, `lastStatus`, `retryAfterMs`, `detail`), `retryAfterMs`, and `causes[]` — so the client can tell a revoked key from a quota wall or a bad `@provider` pin. The legacy `error` field is unchanged for compatibility.
+- When every key is unusable the proxy answers `503` with the diagnosis instead of a bare message: `keys[]` (`reason`, `lastStatus`, `retryAfterMs`, `detail` — the provider's error message only, never the raw payload), `retryAfterMs`, and `causes[]` — so the client can tell a revoked key from a quota wall or a bad `@provider` pin. The legacy `error` field is unchanged for compatibility.
 - A key that leaves rotation is logged as `evt=key.state` (label, provider, reason, upstream status, cooldown) and comes back on the next success (`evt=key.state`, "Key back in rotation").
 - `saros-proxy` (bare) prints each configured key with its state, e.g. `work: user…**** [commandcode] — disabled: auth (401), retry in 42s`; `saros-proxy status` prints the same block (`Keys: 1/2 enabled` plus one line per key) from the daemon's own `/health` report.
 - OpenCode-Go requires a per-conversation session id (`x-opencode-session`). Saros forwards the client's value and derives a stable one when the client sends none, so harnesses that only attach it on some request paths keep working.
@@ -478,7 +485,7 @@ Runs as non-root `appuser`
 - API key masking in logs; envelopes and passphrase fields redacted
 - `enc:v1` envelopes at rest: scrypt (N=2^15) + AES-256-GCM, AAD-bound to the key label
 - Passphrase from `SAROS_PASSPHRASE`, the OS store (`secret-tool`/`security`/DPAPI) or a foreground TTY prompt
-- Honest limit: none of these stop malware running as the same user; they protect the file, backups and synced dotfiles (README "Threat model")
+- Honest limit: none of these stop malware running as the same user; they protect the file, backups and synced dotfiles (`docs/security.md`, "Threat model for API keys at rest")
 - CORS origin validation
 - Rate limiting: 100 req/min per IP (hardcoded)
 - Non-root Docker container
