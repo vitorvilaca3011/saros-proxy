@@ -1072,9 +1072,10 @@ test/
 ### Branch model
 
 `dev` is the default branch and the one feature work merges into. `master` is the
-published branch: it only ever receives a merge of `dev` or a `release/*` branch,
-and the only thing that publishes is a `v*` tag on a commit that is already on
-`master`.
+published branch: it receives a merge of `dev`, of a `release/*` branch, or a
+Dependabot security update (which always targets the default branch and is ported
+to `dev` afterwards). The only thing that publishes is a `v*` tag on a commit
+that is already on `master`.
 
 Two layers enforce that: the **Release flow guard** job (its own workflow, so a
 docs-only pull request still reports it) fails any PR into `master` whose head is
@@ -1088,9 +1089,9 @@ and deletion.
 3. When a version is cut, bump `package.json` on `dev` through a PR, then run the
    **Cut Release** workflow (Actions → `workflow_dispatch`, input `X.Y.Z`). It
    refuses a version that disagrees with `package.json`, creates `release/X.Y.Z`
-   from `dev` and opens the release PR into `master`. The PR it opens may wait
-   for someone with write access to approve its CI run, because it is created
-   with the workflow token.
+   from `dev` and opens the release PR into `master`. That PR is created with the
+   workflow token, so its CI run waits for approval and the ruleset blocks the
+   merge until someone with write access approves the run.
 4. Merging that PR is the release. Tag the merge commit
    (`git tag vX.Y.Z && git push origin vX.Y.Z`): the tag publishes to npm and to
    GitHub Packages, and the publish workflow refuses a tag whose commit is not on
