@@ -140,6 +140,7 @@ These apply to every agent working on this repository, not only to whoever wrote
 - Commits follow **Conventional Commits** (`fix(cli): …`, `docs(models): …`).
 - Dates in docs are `YYYY/MM/DD`; PT-BR documents aimed at non-developers use `DD/MM/YYYY`.
 - Any task or documentation edit gets its **own branch**.
+- **Branch flow is `feat/*` → `dev` → `release/X.Y.Z` → `master`.** A PR into `master` must come from `dev` or `release/*` (CI enforces it with the *Release flow guard* job), and only a `v*` tag on a commit already on `master` publishes. Never branch a feature off `master`.
 - No identifier or comment named after a plan or story (`Phase4FinalTests`, `// Feature X (D8)`): a future reader has no plan.
 - **ASCII only** in code and comments (no `á`, `é`, `ã`); accented text belongs to documents.
 
