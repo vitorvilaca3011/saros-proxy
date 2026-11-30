@@ -634,10 +634,10 @@
   },
   "gemini-4-argon": {
     "cost": {
-      "cache_read": 0.1,
-      "input": 2,
-      "input_audio": 2,
-      "output": 10
+      "cache_read": 0.2,
+      "input": 4,
+      "input_audio": 4,
+      "output": 20
     },
     "id": "gemini-4-argon",
     "limit": {
@@ -1871,8 +1871,7 @@
     "modalities": {
       "input": [
         "text",
-        "image",
-        "pdf"
+        "image"
       ],
       "output": [
         "text"
@@ -1970,7 +1969,7 @@
     "id": "hy4",
     "limit": {
       "context": 1048576,
-      "input": 983010,
+      "input": 983040,
       "output": 65536
     },
     "modalities": {
@@ -1996,40 +1995,15 @@
     "tool_call": true
   },
   "hy4-flash": {
-    "id": "hy4-flash",
-    "limit": {
-      "context": 1024000,
-      "output": 65536
-    },
-    "modalities": {
-      "input": [
-        "text"
-      ],
-      "output": [
-        "text"
-      ]
-    },
-    "name": "Tencent Hy4 Flash",
-    "reasoning": true,
-    "reasoning_options": [
-      {
-        "type": "effort",
-        "values": [
-          "low",
-          "medium",
-          "high"
-        ]
-      }
-    ],
-    "tool_call": true
-  },
-  "hy4-flash-free": {
     "cost": {
-      "cache_read": 0,
-      "input": 0,
-      "output": 0
+      "cache_read": 0.003,
+      "input": 0.07,
+      "output": 0.281
     },
-    "id": "hy4-flash-free",
+    "id": "hy4-flash",
+    "interleaved": {
+      "field": "reasoning_content"
+    },
     "limit": {
       "context": 1048576,
       "input": 983040,
@@ -2044,7 +2018,7 @@
         "text"
       ]
     },
-    "name": "Hy4 flash Free",
+    "name": "Hy4 flash",
     "reasoning": true,
     "reasoning_options": [
       {
@@ -2055,6 +2029,7 @@
         ]
       }
     ],
+    "structured_output": true,
     "tool_call": true
   },
   "hy4-preview": {
@@ -2065,8 +2040,9 @@
     },
     "id": "hy4-preview",
     "limit": {
-      "context": 1024000,
-      "output": 64000
+      "context": 1048576,
+      "input": 983040,
+      "output": 65536
     },
     "modalities": {
       "input": [
@@ -2304,8 +2280,8 @@
       "field": "reasoning_content"
     },
     "limit": {
-      "context": 262144,
-      "output": 262144
+      "context": 256000,
+      "output": 256000
     },
     "modalities": {
       "input": [
@@ -3711,13 +3687,13 @@
     ],
     "tool_call": true
   },
-  "step-5-preview": {
+  "step-5": {
     "cost": {
       "cache_read": 0.1,
       "input": 1,
       "output": 2.7
     },
-    "id": "step-5-preview",
+    "id": "step-5",
     "interleaved": {
       "field": "reasoning_content"
     },
@@ -3736,19 +3712,9 @@
         "text"
       ]
     },
-    "name": "Step 5 Preview",
+    "name": "Step 5",
     "reasoning": true,
-    "reasoning_options": [
-      {
-        "type": "effort",
-        "values": [
-          "low",
-          "medium",
-          "high"
-        ]
-      }
-    ],
-    "structured_output": true,
+    "reasoning_options": [],
     "tool_call": true
   },
   "text-embedding-3-small": {
