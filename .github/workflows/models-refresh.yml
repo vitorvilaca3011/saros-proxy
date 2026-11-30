@@ -77,10 +77,9 @@ jobs:
         if: steps.drift.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # Opened with GITHUB_TOKEN, so its pull_request runs may wait for
-        # approval. It targets dev and carries only assets/models.json, which
-        # ci.yml ignores on pull requests; the full suite after the merge
-        # validates the catalog.
+        # Targets dev and carries only assets/models.json, which ci.yml ignores
+        # on pull requests; the full suite on the push after the merge validates
+        # the catalog.
         run: |
           body="$RUNNER_TEMP/models-refresh-pr.md"
           {
@@ -95,7 +94,7 @@ jobs:
             echo '```'
           } > "$body"
 
-          if [ "$(gh pr list --head chore/models-refresh --json number --jq 'length')" -eq 0 ]; then
+          if [ "$(gh pr list --base dev --head chore/models-refresh --json number --jq 'length')" -eq 0 ]; then
             gh pr create \
               --base dev \
               --head chore/models-refresh \
