@@ -2,20 +2,20 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, dev]
     paths-ignore:
       - '*.md'
       - 'docs/**'
       - 'LICENSE'
   pull_request:
-    branches: [master]
+    branches: [master, dev]
     paths-ignore:
       - '*.md'
       - 'docs/**'
       - 'LICENSE'
-      # The weekly models-refresh workflow opens a data-only PR. It is opened
-      # with GITHUB_TOKEN, so its checks cannot report reliably; the catalog is
-      # validated by the suite that runs on master after the merge.
+      # The weekly models-refresh workflow opens this file-only PR against dev.
+      # CI skips it as data-only; the catalog is validated by the full suite on
+      # the push run after the merge.
       - 'assets/models.json'
 
 permissions:

@@ -97,12 +97,12 @@ src/
 
 ## Versioning & Releases
 
-**Bump the npm version only for feature or behavioral changes.** Docs-only changes (README, CHANGELOG, comments) merge to master WITHOUT a version bump and WITHOUT publishing to npm.
+**Bump the npm version only for feature or behavioral changes.** Docs-only changes (README, CHANGELOG, comments) merge to `dev` WITHOUT a version bump and WITHOUT publishing to npm.
 
-- Never republish a taken version. `0.7.2` through `0.10.1` are taken on npm; the next patch is `0.10.2`, the next feature release `0.11.0`.
-- Git and npm are aligned at `0.10.1` — keep them in lockstep on every release. Pushing a `v*` tag is what publishes (the Publish workflow authenticates with OIDC and refuses a tag that disagrees with `package.json`).
-- Feature release: `npm version <x.y.z>` → `npm run lint` + `npx vitest run` → `npm run build` → commit + `git tag v<x.y.z>` → `npm publish` → push master + tag.
-- Docs-only: commit to master, push. No bump, no tag, no publish.
+- Never republish a taken version; check `git tag --list 'v*'` and the npm registry before choosing one. `package.json` and the newest tag stay in lockstep.
+- Pushing a `v*` tag is what publishes (the Publish workflow authenticates with OIDC and refuses a tag that disagrees with `package.json` or whose commit is not on `master`).
+- Feature release: bump `package.json` on `dev` through a PR → `npm run lint` + `npx vitest run` → run the **Cut Release** workflow with the new version (it opens `release/X.Y.Z` → `master`) → merge that PR → `git tag v<x.y.z> && git push origin v<x.y.z>`. Never `npm publish` by hand, never push to `master`, never tag a feature branch.
+- Docs-only: merge to `dev`. No bump, no tag, no publish.
 
 ## Code Conventions
 
@@ -140,6 +140,7 @@ These apply to every agent working on this repository, not only to whoever wrote
 - Commits follow **Conventional Commits** (`fix(cli): …`, `docs(models): …`).
 - Dates in docs are `YYYY/MM/DD`; PT-BR documents aimed at non-developers use `DD/MM/YYYY`.
 - Any task or documentation edit gets its **own branch**.
+- **Branch flow is `feat/*` → `dev` → `release/X.Y.Z` → `master`.** A PR into `master` must come from `dev`, `release/*` or a leftover `dependabot/*` PR opened against it (ported to `dev` after the merge); the *Release flow guard* workflow enforces it and a ruleset on `master` requires that check, so only a `v*` tag on a commit already on `master` publishes. Never branch a feature off `master`.
 - No identifier or comment named after a plan or story (`Phase4FinalTests`, `// Feature X (D8)`): a future reader has no plan.
 - **ASCII only** in code and comments (no `á`, `é`, `ã`); accented text belongs to documents.
 
