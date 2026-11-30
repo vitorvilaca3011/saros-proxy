@@ -1799,17 +1799,21 @@ describe('createProxyApp — provider mapping & extra headers', () => {
     expect(body.stream_options).toEqual({ include_usage: true });
   });
 
-  it('forwards an unparseable body untouched', async () => {
+  it('rejects an unparseable body locally instead of forwarding it', async () => {
     const fetchMock = mockFetchFrom(() => sseStream('data: [DONE]\n\n'), { status: 200 });
     const app = createProxyApp(makeConfig());
 
-    await (await app.request('/v1/chat/completions', {
+    const res = await app.request('/v1/chat/completions', {
       method: 'POST',
       body: 'not json at all',
       headers: { 'content-type': 'application/json' },
-    })).text();
+    });
 
-    expect(String((upstreamCallsTo(fetchMock, '/chat/completions')[0][1] as RequestInit).body)).toBe('not json at all');
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: string; requestId: string };
+    expect(body.error).toBe('Invalid JSON body');
+    expect(body.requestId).toBeTruthy();
+    expect(upstreamCallsTo(fetchMock, '/chat/completions')).toHaveLength(0);
   });
 
   it('handles a non-object JSON request body (JSON array)', async () => {

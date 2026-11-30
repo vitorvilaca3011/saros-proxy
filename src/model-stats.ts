@@ -45,9 +45,8 @@ function load(): void {
   }
 }
 
-function persist(): void {
+function persist(path: string = getModelStatsPath()): void {
   try {
-    const path = getModelStatsPath();
     mkdirSync(dirname(path), { recursive: true });
     const file: ModelStatsFile = {
       since: since || Date.now(),
@@ -67,11 +66,22 @@ function schedulePersist(): void {
   // Throttle, not reset: under sustained load the write must still happen
   // at least once per debounce window instead of being pushed forever.
   if (saveTimer !== undefined) return;
-  saveTimer = setTimeout(() => {
-    saveTimer = undefined;
-    persist();
-  }, MODEL_STATS_SAVE_DEBOUNCE_MS);
-  saveTimer.unref?.();
+  // Resolve the destination now. A pending write belongs to the config dir
+  // active when the request was recorded; resolving it in the callback sent
+  // one process's counters to whatever dir was current when the timer fired
+  // (observable when tests switch XDG_CONFIG_HOME between files).
+  try {
+    const path = getModelStatsPath();
+    saveTimer = setTimeout(() => {
+      saveTimer = undefined;
+      persist(path);
+    }, MODEL_STATS_SAVE_DEBOUNCE_MS);
+    saveTimer.unref?.();
+  } catch (err) {
+    // `recordModelRequest` never throws; an unresolvable config dir just
+    // means there is no file to persist to later.
+    logger.debug({ err }, 'failed to schedule model stats write');
+  }
 }
 
 /** Record one forwarded request for `model` (best-effort, never throws). */

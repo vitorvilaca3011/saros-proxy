@@ -37,14 +37,15 @@ record: icon, message, and only the public request fields as a gray tail.
 | `boot` | info | every `serve` start | version, node, platform, configPath, port, host, keys[{label,provider}], bundledModels, logLevel |
 | — (`Loaded config from …`) | info | config load | path, or a warning when falling back to `./config.yaml` |
 | `key.selected` | debug | each attempt, before the upstream call | requestId, keyLabel, provider, attempt, pinned |
-| `upstream.response` | info | upstream 2xx | requestId, keyLabel, provider, status, durationMs, stream |
-| `upstream.error` | warn | upstream non-2xx | requestId, keyLabel, status, errorType, kind, durationMs, bodyPrefix (≤200 chars, redacted). The streaming branch carries status/kind/durationMs only — no body, no errorType |
+| `upstream.response` | info | upstream 2xx or 304 | requestId, keyLabel, provider, status, durationMs, stream |
+| `upstream.error` | warn | upstream error status (non-2xx except 304) | requestId, keyLabel, status, errorType, kind, durationMs, bodyPrefix (≤200 chars, redacted). The streaming branch carries status/kind/durationMs only — no body, no errorType |
 | `upstream.timeout` | warn | request timed out | requestId, keyLabel, kind, timeoutMs |
 | `upstream.network_error` | error | connection error | requestId, keyLabel, kind, err |
 | `key.state` | info/warn | a key leaving or re-entering rotation | requestId, keyLabel, provider, enabled, reason (`auth`/`quota`/`rate_limit`/`server`), status, consecutiveFailures/cooldownMs |
+| `request.invalid_json` | warn | a non-empty request body is not JSON; answered 400 locally | requestId, method, path, bodyLength |
 | `request.no_keys` | warn | no key could be selected | requestId, attempt, kind, modelId, retryAfterMs, unavailable[{label,reason,status}] |
 | `request.retries_exhausted` | error | every attempt failed | requestId, kind, err |
-| `request.complete` | info | **once per proxied request** (not `/health`, `/v1/models`, `/debug/recent`, 413 or a middleware 429) | requestId, at, method, path, model, provider, keyLabel, status, durationMs, stream, attempt |
+| `request.complete` | info | **once per proxied request** (not `/health`, `/v1/models`, `/debug/recent`, the local 400/413 rejections or a middleware 429) | requestId, at, method, path, model, provider, keyLabel, status, durationMs, stream, attempt |
 
 `request.complete` is the access log: success, upstream client error (4xx from the
 provider), 503 (no usable key) and 502 (retries exhausted) are mutually exclusive paths, so

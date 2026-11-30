@@ -30,6 +30,9 @@ beforeEach(() => {
   tmpDir = mkdtempSync(`${tmpdir()}${sep}model-stats-test-`);
   process.env.XDG_CONFIG_HOME = tmpDir;
   resetModelStats();
+  // Each case starts from no stats file. A pending write from another file
+  // must not decide what this case reads back.
+  rmSync(join(tmpDir, 'saros', 'model-stats.json'), { force: true });
 });
 
 afterEach(async () => {
@@ -81,6 +84,23 @@ describe('model-stats', () => {
       expect(getModelStats()).toEqual([{ model: 'glm-5', count: 2 }]);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('persists to the config dir captured when the debounce was scheduled', async () => {
+    vi.useFakeTimers();
+    const otherDir = mkdtempSync(`${tmpdir()}${sep}model-stats-other-`);
+    try {
+      recordModelRequest('glm-5');
+      const scheduledPath = join(tmpDir, 'saros', 'model-stats.json');
+      process.env.XDG_CONFIG_HOME = otherDir;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(existsSync(scheduledPath)).toBe(true);
+      expect(existsSync(join(otherDir, 'saros', 'model-stats.json'))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      process.env.XDG_CONFIG_HOME = tmpDir;
+      rmSync(otherDir, { recursive: true, force: true });
     }
   });
 
