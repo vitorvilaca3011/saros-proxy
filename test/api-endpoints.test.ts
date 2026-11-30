@@ -453,20 +453,52 @@ describe('ALL /zen/go/v1/* and ALL /v1/*', () => {
     expect(upstreamCallsTo(fetchMock, '/chat/completions')).toHaveLength(1);
   });
 
-  it('204 upstream is passed through with an empty body and no invented content-type', async () => {
-    const fetchMock = stubFetch((url) => {
-      if (url.endsWith('/usage')) return jsonResponse({});
-      return new Response(null, { status: 204 });
-    });
-    const app = createProxyApp(makeConfig());
+  it.each([204, 205, 304])(
+    '%i upstream is passed through with an empty body and no invented content-type',
+    async (status) => {
+      const fetchMock = stubFetch((url) => {
+        if (url.endsWith('/usage')) return jsonResponse({});
+        return new Response(null, { status });
+      });
+      const app = createProxyApp(makeConfig());
 
-    const res = await postChat(app, JSON.stringify({ model: 'm', messages: [] }));
-    expect(res.status).toBe(204);
-    expect(await res.text()).toBe('');
-    expect(res.headers.get('content-type')).toBeNull();
-    expect(res.headers.get('x-proxy-request-id')).toBeTruthy();
-    expect(upstreamCallsTo(fetchMock, '/chat/completions')).toHaveLength(1);
-  });
+      const res = await postChat(app, JSON.stringify({ model: 'm', messages: [] }));
+      expect(res.status).toBe(status);
+      expect(await res.text()).toBe('');
+      expect(res.headers.get('content-type')).toBeNull();
+      expect(res.headers.get('x-proxy-request-id')).toBeTruthy();
+      expect(upstreamCallsTo(fetchMock, '/chat/completions')).toHaveLength(1);
+
+      const health = await readJson<HealthBody>(await app.request('/health'));
+      expect(health.enabledCount).toBe(2);
+      expect(health.keys.every((key) => key.lastError === null)).toBe(true);
+    },
+  );
+
+  it.each([204, 205, 304])(
+    'a streaming request with a %i upstream response passes the status through',
+    async (status) => {
+      const fetchMock = stubFetch((url) => {
+        if (url.endsWith('/usage')) return jsonResponse({});
+        return new Response(null, { status });
+      });
+      const app = createProxyApp(makeConfig());
+
+      const res = await postChat(
+        app,
+        JSON.stringify({ model: 'm', messages: [], stream: true }),
+      );
+      expect(res.status).toBe(status);
+      expect(await res.text()).toBe('');
+      expect(res.headers.get('content-type')).toBeNull();
+      expect(res.headers.get('x-proxy-provider')).toBe('opencode-go');
+      expect(upstreamCallsTo(fetchMock, '/chat/completions')).toHaveLength(1);
+
+      const health = await readJson<HealthBody>(await app.request('/health'));
+      expect(health.enabledCount).toBe(2);
+      expect(health.keys.every((key) => key.lastError === null)).toBe(true);
+    },
+  );
 
   it.each([
     ['non-streaming', '{"model": "m", "messages": ['],
@@ -641,7 +673,7 @@ describe('ALL /zen/go/v1/* and ALL /v1/*', () => {
       error: { message: 'internal upstream failure' },
       canary: CANARY,
     }, 500));
-    const app = createProxyApp(makeConfig());
+    const app = createProxyApp(makeConfig({ circuitBreakerThreshold: 1 }));
 
     const res = await postChat(app, JSON.stringify({ model: 'm', messages: [] }));
     expect(res.status).toBe(502);
@@ -650,13 +682,17 @@ describe('ALL /zen/go/v1/* and ALL /v1/*', () => {
     expect(body.message).toBe('Upstream service unavailable after multiple attempts');
     expect(body.causes.join(' ')).toContain('alpha');
     expect(body.causes.join(' ')).toContain('beta');
+    // Threshold 1 disables both keys, so the 502 carries their detail field —
+    // the canary assertion now has something to bite.
+    expect(body.keys.map((key) => key.label)).toEqual(['alpha', 'beta']);
+    expect(body.keys.every((key) => key.detail === 'internal upstream failure')).toBe(true);
     expectNoCanary(body);
     expect(calledLabels(fetchMock)).toEqual(['alpha', 'beta']);
   });
 
   it('a network failure fails over and answers 502 with no stack in the body', async () => {
     const fetchMock = stubFetch(() => {
-      throw new TypeError('socket hang up at upstream.internal');
+      throw new TypeError(`socket hang up ${CANARY} at upstream.internal`);
     });
     const app = createProxyApp(makeConfig());
 
@@ -666,6 +702,7 @@ describe('ALL /zen/go/v1/* and ALL /v1/*', () => {
     expect(body.error).toBe('Bad Gateway');
     expect(JSON.stringify(body)).not.toContain('socket hang up');
     expect(JSON.stringify(body)).not.toContain('upstream.internal');
+    expectNoCanary(body);
     expect(calledLabels(fetchMock)).toEqual(['alpha', 'beta']);
   });
 

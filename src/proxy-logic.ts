@@ -676,13 +676,19 @@ function upstreamErrorDetail(body: string): string {
     // Plain-text upstream errors already are the human message; redact them.
     return redactSecrets(body.slice(0, 200));
   }
-  const error = (parsed as { error?: unknown } | null)?.error;
-  const message = typeof error === 'string'
-    ? error
-    : (error as { message?: unknown } | undefined)?.message;
-  return typeof message === 'string' && message.trim()
-    ? redactSecrets(message.trim().slice(0, 200))
-    : 'upstream error';
+  if (typeof parsed === 'string') return redactSecrets(parsed.trim().slice(0, 200));
+
+  const record = (parsed ?? {}) as Record<string, unknown>;
+  const error = record.error;
+  const candidates = [
+    typeof error === 'string' ? error : undefined,
+    (error as { message?: unknown } | undefined)?.message,
+    record.message,
+  ];
+  const message = candidates.find(
+    (value): value is string => typeof value === 'string' && value.trim().length > 0,
+  );
+  return message ? redactSecrets(message.trim().slice(0, 200)) : 'upstream error';
 }
 
 /**
