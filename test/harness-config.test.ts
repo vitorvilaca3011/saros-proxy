@@ -15,6 +15,7 @@ import {
   mkdtempSync,
   rmSync,
   mkdirSync,
+  statSync,
 } from 'node:fs';
 import * as fs from 'node:fs';
 import { join, sep, dirname } from 'node:path';
@@ -119,6 +120,7 @@ import {
   readHarnessSettings,
   writeHarnessSettings,
   syncModelsInAllHarnesses,
+  getHarnessSettingsPath,
 } from '../src/cli/harness-sync.js';
 import { commandcodeProvider } from '../src/providers/commandcode.js';
 import { opencodeGoProvider } from '../src/providers/opencode-go.js';
@@ -519,19 +521,20 @@ describe('syncModelsToPiConfig (JSON)', () => {
     expect(saros.models).toEqual(EXPECTED_PI_OMP_MODELS);
   });
 
-  it('sets baseUrl from the port when the provider has none', () => {
-    writeFileSync(
-      piPath,
-      JSON.stringify({ providers: { 'saros-proxy': { api: 'openai-completions' } } }, null, 2),
-      'utf-8',
+  it('rejects a non-empty provider without baseUrl instead of guessing the endpoint', () => {
+    const original = JSON.stringify(
+      { providers: { 'saros-proxy': { api: 'openai-completions' } } },
+      null,
+      2,
     );
+    writeFileSync(piPath, original, 'utf-8');
 
-    syncModelsToPiConfig(TEST_MODELS_MAP, 4242, { configPath: piPath });
-    const updated = JSON.parse(readFileSync(piPath, 'utf-8')) as Record<string, unknown>;
-    const saros = (updated.providers as Record<string, unknown>)[
-      'saros-proxy'
-    ] as Record<string, unknown>;
-    expect(saros.baseUrl).toBe('http://127.0.0.1:4242/zen/go/v1');
+    const result = syncModelsToPiConfig(TEST_MODELS_MAP, 4242, { configPath: piPath });
+    expect(result.success).toBe(false);
+    expect(result.path).toBe(piPath);
+    expect(result.error).toContain('has no baseUrl');
+    expect(result.error).toContain(piPath);
+    expect(readFileSync(piPath, 'utf-8')).toBe(original);
   });
 
   it('creates a full fresh provider stub when saros-proxy is absent', () => {
@@ -556,12 +559,20 @@ describe('syncModelsToPiConfig (JSON)', () => {
     });
   });
 
-  it('skips when the config file is missing and creates nothing', () => {
-    const missingPath = join(tmpDir, 'nope.json');
+  it('creates the config file and provider stub when the file is missing', () => {
+    const missingPath = join(tmpDir, 'nested', 'models.json');
     const result = syncModelsToPiConfig(TEST_MODELS_MAP, 3000, { configPath: missingPath });
-    expect(result.success).toBe(false);
-    expect(result.error).toContain('config not found at');
-    expect(existsSync(missingPath)).toBe(false);
+    expect(result.success).toBe(true);
+    expect(result.created).toBe(true);
+    expect(existsSync(missingPath)).toBe(true);
+
+    const created = JSON.parse(readFileSync(missingPath, 'utf-8')) as Record<string, unknown>;
+    const saros = (created.providers as Record<string, unknown>)[
+      'saros-proxy'
+    ] as Record<string, unknown>;
+    expect(saros.baseUrl).toBe('http://127.0.0.1:3000/zen/go/v1');
+    expect(saros.api).toBe('openai-completions');
+    expect(saros.models).toEqual(EXPECTED_PI_OMP_MODELS);
   });
 
   it('creates a .backup exactly once', () => {
@@ -761,12 +772,20 @@ describe('syncModelsToOmpConfig (YAML)', () => {
     expect(saros.models).toEqual(EXPECTED_PI_OMP_MODELS);
   });
 
-  it('skips when the config file is missing and creates nothing', () => {
-    const missingPath = join(tmpDir, 'nope.yml');
+  it('creates the config file and provider stub when the file is missing', () => {
+    const missingPath = join(tmpDir, 'nested', 'models.yml');
     const result = syncModelsToOmpConfig(TEST_MODELS_MAP, 3000, { configPath: missingPath });
-    expect(result.success).toBe(false);
-    expect(result.error).toContain('config not found at');
-    expect(existsSync(missingPath)).toBe(false);
+    expect(result.success).toBe(true);
+    expect(result.created).toBe(true);
+    expect(existsSync(missingPath)).toBe(true);
+
+    const created = parseYaml(readFileSync(missingPath, 'utf-8')) as Record<string, unknown>;
+    const saros = (created.providers as Record<string, unknown>)[
+      'saros-proxy'
+    ] as Record<string, unknown>;
+    expect(saros.baseUrl).toBe('http://127.0.0.1:3000/zen/go/v1');
+    expect(saros.api).toBe('openai-completions');
+    expect(saros.models).toEqual(EXPECTED_PI_OMP_MODELS);
   });
 
   it('is idempotent (second run produces byte-identical output)', () => {
@@ -891,6 +910,9 @@ describe('harness selection settings', () => {
   beforeEach(() => {
     tmpDir = createTempDir();
     mockHomeRef.current = tmpDir;
+    // harnesses.json resolves through the OS-native state dir, not homedir.
+    process.env.XDG_CONFIG_HOME = join(tmpDir, '.config');
+    process.env.LOCALAPPDATA = join(tmpDir, '.config');
   });
 
   afterEach(async () => {
@@ -905,6 +927,59 @@ describe('harness selection settings', () => {
 
   it('defaults to opencode when the file is missing (legacy behavior)', () => {
     expect(readHarnessSettings()).toEqual(['opencode']);
+  });
+
+  it('migrates a legacy selection once with a warning and does not rewrite it again', () => {
+    const legacyPath = join(tmpDir, '.config', 'saros', 'harnesses.json');
+    mkdirSync(dirname(legacyPath), { recursive: true });
+    writeFileSync(legacyPath, JSON.stringify({ harnesses: ['pi', 'omp'] }), 'utf-8');
+
+    // Upgrade case: the new state dir is not the legacy ~/.config/saros.
+    const stateHome = join(tmpDir, 'state');
+    process.env.XDG_CONFIG_HOME = stateHome;
+    process.env.LOCALAPPDATA = stateHome;
+    const target = join(stateHome, 'saros', 'harnesses.json');
+    expect(getHarnessSettingsPath()).toBe(target);
+
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      expect(readHarnessSettings()).toEqual(['pi', 'omp']);
+      expect(readFileSync(target, 'utf-8')).toBe(readFileSync(legacyPath, 'utf-8'));
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('migrated'),
+        legacyPath,
+        target,
+      );
+
+      warnSpy.mockClear();
+      const before = statSync(target, { bigint: true }).mtimeNs;
+      expect(readHarnessSettings()).toEqual(['pi', 'omp']);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(statSync(target, { bigint: true }).mtimeNs).toBe(before);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('updateHarnessSettings extends the migrated selection instead of dropping it', () => {
+    const legacyPath = join(tmpDir, '.config', 'saros', 'harnesses.json');
+    mkdirSync(dirname(legacyPath), { recursive: true });
+    writeFileSync(legacyPath, JSON.stringify({ harnesses: ['pi'] }), 'utf-8');
+
+    const stateHome = join(tmpDir, 'state');
+    process.env.XDG_CONFIG_HOME = stateHome;
+    process.env.LOCALAPPDATA = stateHome;
+
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      expect(updateHarnessSettings({ add: ['omp'], remove: [], clear: false })).toEqual([
+        'pi',
+        'omp',
+      ]);
+      expect(readHarnessSettings()).toEqual(['pi', 'omp']);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('returns [] when the file is invalid or an explicit empty list', () => {
@@ -1025,14 +1100,10 @@ describe('harness selection settings', () => {
     expect(readHarnessSettings()).toEqual([]);
   });
 
-  it('updateHarnessSettings keeps the implicit opencode default when adding on a fresh install', () => {
-    // An additive command must extend the effective selection, not replace it
-    // with only the names given: `configharness omp` used to drop opencode.
-    expect(updateHarnessSettings({ add: ['omp'], remove: [], clear: false })).toEqual([
-      'opencode',
-      'omp',
-    ]);
-    expect(readHarnessSettings()).toEqual(['opencode', 'omp']);
+  it('updateHarnessSettings adds only the named harnesses on a fresh install', () => {
+    // `configharness omp` must not carry the legacy implicit opencode default.
+    expect(updateHarnessSettings({ add: ['omp'], remove: [], clear: false })).toEqual(['omp']);
+    expect(readHarnessSettings()).toEqual(['omp']);
   });
 
   it('updateHarnessSettings writes nothing when a fresh install has nothing to change', () => {
@@ -1065,6 +1136,9 @@ describe('syncModelsInAllHarnesses', () => {
   beforeEach(() => {
     tmpDir = createTempDir();
     mockHomeRef.current = tmpDir;
+    // harnesses.json resolves through the OS-native state dir, not homedir.
+    process.env.XDG_CONFIG_HOME = join(tmpDir, '.config');
+    process.env.LOCALAPPDATA = join(tmpDir, '.config');
   });
 
   afterEach(async () => {
@@ -1081,12 +1155,13 @@ describe('syncModelsInAllHarnesses', () => {
     expect(results).toEqual([]);
   });
 
-  it('defaults to opencode when the settings file is missing', async () => {
+  it('defaults to opencode when the settings file is missing (legacy sync)', async () => {
     const results = await syncModelsInAllHarnesses();
     expect(results.map((r) => r.harness)).toEqual(['opencode']);
-    // offline opencode path: config file absent under the temp HOME
-    expect(results[0].result.success).toBe(false);
-    expect(results[0].result.error).toContain('config not found');
+    // The writer now creates the missing config instead of failing.
+    expect(results[0].result.success).toBe(true);
+    expect(results[0].result.created).toBe(true);
+    expect(existsSync(results[0].result.path ?? '')).toBe(true);
   });
 
   it('syncs only enabled harnesses', async () => {

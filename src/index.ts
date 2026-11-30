@@ -19,7 +19,7 @@ import { flushModelStats } from './model-stats.js';
 import { flushTokenUsage } from './token-usage.js';
 import { logger, maskKey } from './logger.js';
 import { redactSecrets } from './log-redact.js';
-import { FORCE_SHUTDOWN_TIMEOUT_MS } from './constants.js';
+import { FORCE_SHUTDOWN_TIMEOUT_MS, DEFAULT_PORT } from './constants.js';
 import { daemonStart, daemonStop, daemonStatus, daemonRestart } from './cli/daemon.js';
 import { runUsageCommand } from './cli/usage.js';
 import { runUpdateCommand } from './cli/update.js';
@@ -32,6 +32,7 @@ import {
   parseHarnessCommandArgs,
   updateHarnessSettings,
   syncModelsInAllHarnesses,
+  configureHarnesses,
 } from './cli/harness-sync.js';
 import { probeModel } from './model-probe.js';
 import { getCachedProbe, setCachedProbe } from './probe-cache.js';
@@ -209,7 +210,28 @@ if (subcommand === 'start') {
   }
   const ids = updateHarnessSettings({ add, remove, clear });
   console.log(chalk.green('Enabled harnesses: ' + (ids.join(', ') || '(none)')));
-  process.exit(0);
+  if (add.length === 0) {
+    process.exit(0);
+  }
+
+  // Configure what was just enabled. The port comes from the proxy config so
+  // the written baseUrl points at the real listener; a missing/unreadable
+  // config falls back to the documented default instead of failing the command.
+  let port = DEFAULT_PORT;
+  try {
+    port = loadConfig().port;
+  } catch {
+    // No readable config yet — configure against the default port.
+  }
+  const configured = await configureHarnesses(add, port);
+  for (const entry of configured) {
+    if (entry.result.success) {
+      console.log(chalk.green(`✓ ${entry.harness} configured at ${entry.result.path}`));
+    } else {
+      console.error(chalk.red(`✗ ${entry.harness}: ${entry.result.error}`));
+    }
+  }
+  process.exit(configured.every((entry) => entry.result.success) ? 0 : 1);
 } else if (subcommand === 'probe') {
   let probeConfig: ProxyConfig;
   try {

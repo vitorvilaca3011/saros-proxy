@@ -10,6 +10,7 @@
 import chalk from 'chalk';
 import { getDaemonState } from './daemon.js';
 import { readHarnessSettings } from './harness-sync.js';
+import { readHarnessConfigStatuses } from './harness-state.js';
 import { formatKeyState } from './key-state.js';
 import { loadConfig, getDefaultConfigPath } from '../config.js';
 import { maskKey, logger } from '../logger.js';
@@ -35,6 +36,12 @@ export async function printOverview(): Promise<void> {
 
   const harnesses = readHarnessSettings();
   console.log(`Harnesses: ${harnesses.join(', ') || chalk.dim('(none)')}`);
+  for (const status of readHarnessConfigStatuses(harnesses)) {
+    const paint = status.state === 'configured'
+      ? chalk.green
+      : status.state === 'missing config' ? chalk.red : chalk.yellow;
+    console.log(`           ${status.harness}: ${paint(status.state)} ${chalk.dim(status.path)}`);
+  }
 
   let keys: Array<{ label: string; key: string; provider?: string }> = [];
   try {

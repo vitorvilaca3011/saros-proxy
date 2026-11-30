@@ -655,10 +655,11 @@ saros-proxy status
 # Stop it
 saros-proxy stop
 
-# Add harnesses to the model-sync selection (omp|ohmypi, pi, oc|opencode, dsh)
+# Enable and configure harnesses: writes the provider stub + bundled models
+# (omp|ohmypi, pi, oc|opencode, dsh)
 saros-proxy configharness omp pi oc dsh
 
-# Remove a harness, or disable sync entirely
+# Remove a harness, or disable sync entirely (no config is rewritten)
 saros-proxy configharness --remove pi
 saros-proxy configharness --clear
 
@@ -751,10 +752,10 @@ Saros keeps your harness configs in sync with the provider APIs. Which harnesses
 # List which harnesses are enabled for model sync
 saros-proxy configharness
 
-# Add oh-my-pi, pi, OpenCode, and dsh to the sync selection (additive)
+# Add oh-my-pi, pi, OpenCode, and dsh: enables + configures each one
 saros-proxy configharness omp pi oc dsh
 
-# Remove a harness, or disable sync entirely
+# Remove a harness, or disable sync entirely (no config is rewritten)
 saros-proxy configharness --remove pi
 saros-proxy configharness --clear
 
@@ -771,7 +772,7 @@ saros-proxy probe
 saros-proxy usage
 ```
 `sync-models` fetches the live model list from upstream and writes it to each enabled harness, with metadata from models.dev.
-It only touches `providers["saros-proxy"].models` in the target configs; a harness whose config file does not exist is reported as a failure, never created.
+It only touches `providers["saros-proxy"].models` in the target configs. `configharness <h>` creates the config file, its directories and the `saros-proxy` provider when they are missing; `sync-models` can also create them for pi/omp/dsh, while OpenCode needs an existing config. Neither command writes only `models` into a provider that exists but has no endpoint: exit 1 names the harness and config path.
 `saros-proxy start` runs the same sync on boot and logs one line per harness (`omp synced to …`, `omp: <error>`), so a daemon started that way only needs `configharness`.
 The autostart unit is the exception: it runs `saros-proxy serve` (Linux) or a hidden `start` (Windows), so it does not run the harness sync at boot — after changing the selection there, run `saros-proxy sync-models` (or `saros-proxy restart`) once.
 The old name `sync-upstream` still works as a deprecated alias.
@@ -865,18 +866,22 @@ Besides OpenCode, Saros can keep its provider + model config in sync for the `pi
 
 | Harness | Config file | Format |
 |---|---|---|
-| OpenCode | `~/.config/opencode/opencode.json[.jsonc]` | JSON/JSONC |
+| OpenCode | `~/.config/opencode/opencode.jsonc` (or `opencode.json`) | JSON/JSONC |
 | pi | `~/.pi/agent/models.json` | JSON |
 | oh-my-pi (`omp`) | `~/.omp/agent/models.yml` | YAML |
 | DeepSeek Harness (`dsh`) | `~/.dsh/profiles/web/cordis.patch.yml` | YAML (patch layer) |
 
-Sync is opt-in per harness, configured with the `configharness` command. The selection is stored in `~/.config/saros/harnesses.json`:
+Sync is opt-in per harness, configured with the `configharness` command. The selection is stored in the saros state directory next to `config.yaml` and `daemon.log`: `$XDG_CONFIG_HOME/saros/harnesses.json` on Linux/macOS (default `~/.config/saros/harnesses.json`) and `%LOCALAPPDATA%\saros\harnesses.json` on Windows.
+
+On upgrade, if that file is missing and the pre-fix `~/.config/saros/harnesses.json` exists at a different path, Saros copies it once into the state directory and logs a warning naming both paths (the legacy file is kept). This prevents pi/omp/dsh from silently dropping out of the boot sync on Windows or when `XDG_CONFIG_HOME` points outside `~/.config`.
+
+Commands:
 
 ```bash
-# Add omp + pi + opencode + dsh to the sync selection (additive)
+# Enable + configure omp, pi, OpenCode and dsh (additive)
 saros-proxy configharness omp pi oc dsh
 
-# Remove a harness, or disable sync entirely
+# Remove a harness, or disable sync entirely (no config is rewritten)
 saros-proxy configharness --remove pi
 saros-proxy configharness --clear
 
@@ -886,14 +891,19 @@ saros-proxy configharness
 # Accepted names: omp | ohmypi, pi, oc | opencode, dsh
 ```
 
-`configharness` is additive: each command adds the named harnesses to the current selection (running `configharness omp` then `configharness pi` enables both). Use `--remove <h>...` to disable specific harnesses or `--clear` to disable sync for every harness.
+`configharness` is additive: each command adds the named harnesses to the current selection (running `configharness omp` then `configharness pi` enables both). The stored selection starts empty, so `configharness pi` enables only pi. Use `--remove <h>...` to disable specific harnesses or `--clear` to disable sync for every harness.
 
 Behavior:
 
-- If `harnesses.json` does not exist, only OpenCode is synced (the default).
+- If `harnesses.json` does not exist, `sync-models` and the no-flag `configharness` listing still use OpenCode (the legacy default); `configharness <h>` never adds it implicitly.
 - An explicit empty selection (`{"harnesses":[]}`) disables sync entirely.
-- Sync never creates a harness config: a harness whose config file is missing is reported as a failure, not skipped silently.
+- `configharness <h>` writes the harness config: it creates the file, its directories and the `saros-proxy` provider stub with the bundled model list, then prints `✓ <h> configured at <path>`. It exits 1 naming every harness it could not configure.
+- A provider that already exists but is empty is completed (pi/omp: `baseUrl`/`api`/`compat`; OpenCode: `npm` + `options.baseURL`; dsh: `baseUrl`/`api`/`apiKey`). A non-empty provider without an endpoint is rejected instead of receiving a model list it cannot serve.
 - Only `providers["saros-proxy"].models` is replaced; all other providers, fields, and settings are preserved, and a `<file>.backup` is created before the first write.
+
+**dsh installs:** `configharness dsh` creates `~/.dsh/profiles/web/cordis.patch.yml` when it does not exist. If the file already exists, only the `llm-pi-ai` row and the `saros-proxy` provider inside it are created when absent; every other row, every other provider, and the leading comment header are preserved. `cordis.yml` is never touched — dsh regenerates it at boot.
+
+The bare `saros-proxy` overview reports the real state of each enabled harness by reading its file: `configured`, `enabled, not configured` (file present, provider missing/incomplete), or `missing config`.
 
 The model list written to each harness comes from the live provider catalogs (opencode-go) enriched with models.dev metadata, merged with any CommandCode-only models — falling back to the bundled `assets/models.json` when offline — so every harness stays current alongside OpenCode.
 
@@ -1057,9 +1067,11 @@ src/
     daemon.ts           — Background process management
     opencode-config.ts  — opencode.json read/write/sync
     harness-models.ts   — Canonical model map + pi/omp shape transform
-    harness-sync.ts     — Harness selection settings + multi-harness sync
+    harness-sync.ts     — Harness selection settings + multi-harness sync/configure
+    harness-state.ts    — Reads each harness file for the overview state
     omp-config.ts       — oh-my-pi models.yml read/write/sync
     pi-config.ts        — pi models.json read/write/sync
+    dsh-config.ts       — dsh cordis.patch.yml read/write/sync
     autostart.ts        — Windows/Linux autostart install/uninstall
     ui.ts               — CLI UI abstraction (@clack/prompts wrapper)
     help.ts             — Help text

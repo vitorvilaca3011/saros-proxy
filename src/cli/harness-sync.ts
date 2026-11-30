@@ -1,23 +1,24 @@
 /**
  * harness-sync.ts — Harness selection setting + multi-harness sync orchestrator.
  *
- * Which harnesses saros-proxy syncs is opt-in via
- * ~/.config/saros/harnesses.json (managed with the `configharness` CLI
+ * Which harnesses saros-proxy syncs is opt-in via harnesses.json in the
+ * OS-native saros state directory (managed with the `configharness` CLI
  * command). syncModelsInAllHarnesses() reads that setting and dispatches to
  * the per-harness sync functions — it never runs a harness the user did not
  * enable.
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import type { ProxyConfig } from '../config.js';
+import { resolveSarosStateDir, type ProxyConfig } from '../config.js';
 import { syncModelsToOpencodeConfig, type OpencodeConfigResult } from './opencode-config.js';
 import { syncOpencodeModelsWithUpstream } from '../models-sync.js';
 import { syncModelsToPiConfig } from './pi-config.js';
 import { syncModelsToOmpConfig } from './omp-config.js';
 import { syncModelsToDshConfig } from './dsh-config.js';
 import { buildCanonicalModels } from './harness-models.js';
+import { logger } from '../logger.js';
 
 export type HarnessId = 'opencode' | 'pi' | 'omp' | 'dsh';
 
@@ -28,9 +29,49 @@ export interface HarnessSyncResult {
 
 const VALID_HARNESS_IDS: readonly HarnessId[] = ['opencode', 'pi', 'omp', 'dsh'];
 
-/** Path to the harness-selection setting: ~/.config/saros/harnesses.json */
+/** Path to the harness-selection setting: <saros state dir>/harnesses.json */
 export function getHarnessSettingsPath(): string {
+  return join(resolveSarosStateDir(), 'harnesses.json');
+}
+
+/**
+ * Pre-upgrade location: every version before the state-dir fix wrote here,
+ * regardless of platform or XDG_CONFIG_HOME. It is only a migration source.
+ */
+function getLegacyHarnessSettingsPath(): string {
   return join(homedir(), '.config', 'saros', 'harnesses.json');
+}
+
+/**
+ * Copy a pre-upgrade selection into the OS-native state dir once.
+ *
+ * Without this an upgrade would silently fall back to the implicit opencode
+ * default, dropping pi/omp/dsh from the boot sync with no log line. The source
+ * file is kept (a selection is user data; copying is safe and reversible).
+ */
+function migrateLegacyHarnessSettings(): void {
+  const target = getHarnessSettingsPath();
+  if (existsSync(target)) return;
+
+  const legacy = getLegacyHarnessSettingsPath();
+  if (resolve(legacy) === resolve(target) || !existsSync(legacy)) return;
+
+  try {
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(legacy, target);
+    logger.warn(
+      'Harness selection migrated from the legacy path %s to %s; the legacy file was kept.',
+      legacy,
+      target,
+    );
+  } catch (err) {
+    logger.warn(
+      'Could not migrate the legacy harness selection from %s to %s: %s',
+      legacy,
+      target,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }
 
 /**
@@ -43,6 +84,7 @@ export function getHarnessSettingsPath(): string {
  * yields `[]` (no sync) rather than guessing.
  */
 export function readHarnessSettings(): HarnessId[] {
+  migrateLegacyHarnessSettings();
   const path = getHarnessSettingsPath();
   if (!existsSync(path)) return ['opencode'];
   try {
@@ -117,11 +159,13 @@ export function parseHarnessCommandArgs(args: string[]): HarnessCommandArgs {
  * Apply an add/remove/clear operation to the harness selection.
  *
  * Additive by design: names are merged into the current selection, so
- * `configharness omp` followed by `configharness pi` enables both. The merge
- * starts from the effective selection — including the implicit opencode
- * default when no settings file exists — so an add cannot drop it and a
- * remove of that default is applied. A command that leaves the selection
- * unchanged writes nothing, keeping the implicit default implicit.
+ * `configharness omp` followed by `configharness pi` enables both.
+ *
+ * An add starts from the EXPLICIT selection only. On a fresh install the
+ * effective default (`['opencode']`, kept for legacy syncs) is not part of
+ * `configharness pi`: the result is `['pi']`, never `['opencode', 'pi']`.
+ * Remove/clear keep the previous semantics, where the implicit default is
+ * part of the selection and can be removed.
  *
  * @returns the resulting selection after the write.
  */
@@ -130,7 +174,9 @@ export function updateHarnessSettings(op: Omit<HarnessCommandArgs, 'errors'>): H
     writeHarnessSettings([]);
     return [];
   }
-  const base = readHarnessSettings();
+  migrateLegacyHarnessSettings();
+  const settingsExist = existsSync(getHarnessSettingsPath());
+  const base = op.add.length > 0 && !settingsExist ? [] : readHarnessSettings();
   const next = base.filter((id) => !op.remove.includes(id));
   for (const id of op.add) {
     if (!next.includes(id)) next.push(id);
@@ -139,6 +185,47 @@ export function updateHarnessSettings(op: Omit<HarnessCommandArgs, 'errors'>): H
   if (unchanged) return next;
   writeHarnessSettings(next);
   return next;
+}
+
+export interface HarnessConfigureResult {
+  harness: HarnessId;
+  result: OpencodeConfigResult;
+}
+
+/**
+ * Write the provider + model stub for each harness the user just enabled.
+ *
+ * `configharness <h>` is not a toggle: enabling a harness configures it with
+ * the bundled model catalog, so the harness is usable before the next
+ * `sync-models` run. Errors are per harness so the caller can exit 1 naming
+ * each one that could not be configured.
+ */
+export async function configureHarnesses(
+  harnesses: HarnessId[],
+  port: number,
+): Promise<HarnessConfigureResult[]> {
+  if (harnesses.length === 0) return [];
+
+  const needsModels = harnesses.some((harness) => harness !== 'opencode');
+  const modelsMap = needsModels ? await buildCanonicalModels() : {};
+  const writers: Record<HarnessId, () => OpencodeConfigResult> = {
+    opencode: () => syncModelsToOpencodeConfig({ port }),
+    pi: () => syncModelsToPiConfig(modelsMap, port),
+    omp: () => syncModelsToOmpConfig(modelsMap, port),
+    dsh: () => syncModelsToDshConfig(modelsMap, port),
+  };
+
+  const results: HarnessConfigureResult[] = [];
+  for (const harness of harnesses) {
+    const result = writers[harness]();
+    if (result.success) {
+      logger.info('%s configured at %s', harness, result.path ?? '(unknown)');
+    } else {
+      logger.warn('%s: %s', harness, result.error);
+    }
+    results.push({ harness, result });
+  }
+  return results;
 }
 
 /**

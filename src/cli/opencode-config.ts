@@ -9,6 +9,9 @@ import { constants, existsSync, readFileSync, writeFileSync, copyFileSync, mkdir
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { loadModelsCatalog, parseCatalogObject } from '../models-catalog.js';
+import { resolveSarosStateDir } from '../config.js';
+import { asRecord, isEmptyRecord, isNonEmptyString } from './config-shape.js';
+import { DEFAULT_PORT } from '../constants.js';
 import { logger } from '../logger.js';
 
 // ---------------------------------------------------------------------------
@@ -76,13 +79,32 @@ export function stripJsoncComments(text: string): string {
 }
 
 /**
- * Read and parse a JSON or JSONC config file.
- * For `.jsonc` files, comments are stripped before parsing.
+ * Parse opencode JSON/JSONC text and require a top-level object.
+ *
+ * Arrays and scalars are valid JSON but cannot hold a `provider` section:
+ * mutating one and serializing it back silently drops the added keys, so the
+ * parser rejects them instead of reporting a false success.
  */
-function readJsoncConfigFile(path: string): Record<string, unknown> {
-  const raw = readFileSync(path, 'utf-8');
-  const clean = path.endsWith('.jsonc') ? stripJsoncComments(raw) : raw;
-  return JSON.parse(clean) as Record<string, unknown>;
+export function parseOpencodeConfig(
+  raw: string,
+  options: { jsonc?: boolean; path?: string } = {},
+): Record<string, unknown> {
+  const clean = options.jsonc ? stripJsoncComments(raw) : raw;
+  const parsed: unknown = JSON.parse(clean);
+  const config = asRecord(parsed);
+  if (!config) {
+    const where = options.path ? ` at ${options.path}` : '';
+    throw new Error(`opencode config${where} must be a JSON object`);
+  }
+  return config;
+}
+
+/** Read and parse an opencode JSON/JSONC config file. */
+export function readOpencodeConfigFile(path: string): Record<string, unknown> {
+  return parseOpencodeConfig(readFileSync(path, 'utf-8'), {
+    jsonc: path.endsWith('.jsonc'),
+    path,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -106,10 +128,9 @@ export function getDefaultOpencodeConfigPath(): string {
   return jsoncPath; // default to jsonc for new installs
 }
 
-/** Return the path to models.json (source of truth for model definitions). */
+/** Return the path to models.json in the saros state directory. */
 export function getModelsJsonPath(): string {
-  const home = homedir();
-  return join(home, '.config', 'saros', 'models.json');
+  return join(resolveSarosStateDir(), 'models.json');
 }
 
 /**
@@ -173,20 +194,18 @@ export function updateOpencodeConfig(
       }
 
       try {
-        const clean = configPath.endsWith('.jsonc') ? stripJsoncComments(raw) : raw;
-        config = JSON.parse(clean) as Record<string, unknown>;
-      } catch {
+        config = parseOpencodeConfig(raw, {
+          jsonc: configPath.endsWith('.jsonc'),
+          path: configPath,
+        });
+      } catch (err) {
         return {
           success: false,
           path: configPath,
-          error: 'Existing opencode config contains invalid JSON/JSONC. Please fix it manually.',
+          error: err instanceof SyntaxError
+            ? 'Existing opencode config contains invalid JSON/JSONC. Please fix it manually.'
+            : err instanceof Error ? err.message : String(err),
         };
-      }
-
-      // Create backup before modifying (never overwrite existing backup)
-      const backupPath = `${configPath}.backup`;
-      if (!existsSync(backupPath)) {
-        copyFileSync(configPath, backupPath);
       }
     } else {
       // Create new config
@@ -211,20 +230,36 @@ export function updateOpencodeConfig(
       models: loadModelsFromJson(),
     };
 
-    // Merge into existing config, preserving any user customizations
-    const existingProvider = (config.provider as Record<string, unknown> | undefined) ?? {};
-    const rawSaros = existingProvider['saros-proxy'];
-    const existingSaros = (rawSaros && typeof rawSaros === 'object' && !Array.isArray(rawSaros))
-      ? rawSaros as Record<string, unknown>
-      : {};
+    // Merge into existing config, preserving any user customizations.
+    // A defined non-object `provider` is malformed user data, not "absent":
+    // overwriting it would destroy whatever the user kept there.
+    const rawProvider = config.provider;
+    const existingProvider = asRecord(rawProvider);
+    if (rawProvider !== undefined && !existingProvider) {
+      return {
+        success: false,
+        path: configPath,
+        error: `Existing opencode config at ${configPath} has a malformed "provider" section`,
+      };
+    }
+    const providerMap = existingProvider ?? {};
+    const existingSaros = asRecord(providerMap['saros-proxy']) ?? {};
     config.provider = {
-      ...existingProvider,
+      ...providerMap,
       'saros-proxy': {
         ...providerConfig,
         ...existingSaros,       // user wins for non-models fields; models always synced from bundled source
         models: providerConfig.models, // always sync models from bundled source
       },
     };
+
+    // Backup before modifying (never overwrite an existing backup)
+    if (!created) {
+      const backupPath = `${configPath}.backup`;
+      if (!existsSync(backupPath)) {
+        copyFileSync(configPath, backupPath);
+      }
+    }
 
     // Write updated config
     const json = JSON.stringify(config, null, 2);
@@ -265,33 +300,75 @@ export function updateOpencodeConfig(
 // ---------------------------------------------------------------------------
 
 /**
- * Sync models from models.json into an existing opencode.json.
+ * Whether the saros-proxy provider names a reachable endpoint. A provider
+ * without these fields cannot talk to the proxy, so writing only `models`
+ * would report success for a broken config.
+ */
+export function hasOpencodeEndpoint(provider: Record<string, unknown>): boolean {
+  const options = asRecord(provider.options);
+  return isNonEmptyString(provider.npm) && isNonEmptyString(options?.baseURL);
+}
+
+/**
+ * Sync models from models.json into an opencode.json.
  * Only replaces the `saros-proxy.models` field — preserves everything else.
+ *
+ * When the file or the provider is missing (or the provider is empty),
+ * delegates to `updateOpencodeConfig` so the setup path creates the complete
+ * provider instead of failing. A non-empty provider without `npm` and
+ * `options.baseURL` is user-owned and rejected: only the model list is
+ * ever synced into a working provider.
  *
  * @param options.configPath — Explicit path to opencode.json (optional, for testing)
  * @param options.modelsPath — Explicit path to models.json (optional, for testing)
+ * @param options.port — Proxy port used when the provider must be created
  * @returns Result object with success status and path
  */
 export function syncModelsToOpencodeConfig(
-  options: { configPath?: string; modelsPath?: string } = {},
+  options: { configPath?: string; modelsPath?: string; port?: number } = {},
 ): OpencodeConfigResult {
   const configPath = options.configPath ?? getDefaultOpencodeConfigPath();
+  const port = options.port ?? DEFAULT_PORT;
 
   if (!existsSync(configPath)) {
-    return { success: false, error: 'opencode config not found at ' + configPath };
+    const seeded = updateOpencodeConfig(port, { configPath });
+    if (seeded.success) logger.info('opencode: created config at %s', configPath);
+    return seeded;
   }
 
   try {
-    const config = readJsoncConfigFile(configPath);
+    const config = readOpencodeConfigFile(configPath);
 
-    const provider = config.provider as Record<string, unknown> | undefined;
-    if (!provider) {
-      return { success: false, error: 'Config has no "provider" section' };
+    const rawProvider = config.provider;
+    const provider = asRecord(rawProvider);
+    if (rawProvider !== undefined && !provider) {
+      return {
+        success: false,
+        path: configPath,
+        error: `opencode config at ${configPath} has a malformed "provider" section`,
+      };
+    }
+    const rawSaros = provider?.['saros-proxy'];
+    const sarosProvider = asRecord(rawSaros);
+    if (rawSaros !== undefined && !sarosProvider) {
+      return { success: false, path: configPath, error: 'saros-proxy provider config is malformed' };
     }
 
-    const sarosProvider = provider['saros-proxy'];
-    if (!sarosProvider || typeof sarosProvider !== 'object' || Array.isArray(sarosProvider)) {
-      return { success: false, error: 'saros-proxy provider config is missing or malformed' };
+    // Missing or empty provider: the setup path owns its full shape.
+    if (!provider || !sarosProvider || isEmptyRecord(sarosProvider)) {
+      const seeded = updateOpencodeConfig(port, { configPath });
+      if (seeded.success) {
+        logger.info('opencode: created saros-proxy provider in %s', configPath);
+      }
+      return seeded;
+    }
+
+    if (!hasOpencodeEndpoint(sarosProvider)) {
+      return {
+        success: false,
+        path: configPath,
+        error: `opencode provider saros-proxy in ${configPath} has no npm or options.baseURL`,
+      };
     }
 
     // Backup before modifying (never overwrite existing backup)
@@ -303,8 +380,7 @@ export function syncModelsToOpencodeConfig(
     }
 
     // Load models from models.json (source of truth)
-    const models = loadModelsFromJson(options.modelsPath);
-    (sarosProvider as Record<string, unknown>).models = models;
+    sarosProvider.models = loadModelsFromJson(options.modelsPath);
 
     // Write
     const json = JSON.stringify(config, null, 2);

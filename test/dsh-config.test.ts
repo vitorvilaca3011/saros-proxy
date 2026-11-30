@@ -238,19 +238,32 @@ describe('syncModelsToDshConfig', () => {
     expect(saros.models).toEqual([]);
   });
 
-  it('reports a missing config file', () => {
-    const missingPath = join(tmpDir, 'nope.yml');
+  it('creates the patch layer when the file is missing', () => {
+    const missingPath = join(tmpDir, 'nested', 'cordis.patch.yml');
     const result = syncModelsToDshConfig(DSH_MODELS_MAP, 3000, { configPath: missingPath });
-    expect(result.success).toBe(false);
-    expect(result.error).toContain('config not found at');
+    expect(result.success).toBe(true);
+    expect(result.created).toBe(true);
+    expect(existsSync(missingPath)).toBe(true);
+
+    const doc = parseYaml(readFileSync(missingPath, 'utf-8')) as Array<Record<string, unknown>>;
+    const row = doc.find((r) => r.id === 'llm-pi-ai') as Record<string, unknown>;
+    const saros = ((row.config as Record<string, unknown>).providers as Record<string, unknown>)[
+      'saros-proxy'
+    ] as Record<string, unknown>;
+    expect(saros.baseUrl).toBe('http://127.0.0.1:3000/zen/go/v1');
+    expect(saros.api).toBe('openai-completions');
+    expect((saros.models as Array<{ id: string }>).map((m) => m.id)).toEqual([
+      'deepseek-v4-flash',
+      'kimi-k2.5',
+    ]);
+    // A new file has nothing to snapshot.
+    expect(existsSync(missingPath + '.backup')).toBe(false);
   });
 
-  it('creates neither the config nor a backup for a missing config', () => {
-    const missingPath = join(tmpDir, 'nope.yml');
-    const result = syncModelsToDshConfig(DSH_MODELS_MAP, 3000, { configPath: missingPath });
-    expect(result.success).toBe(false);
-    expect(result.error).toBe('config not found at ' + missingPath);
-    expect(existsSync(missingPath)).toBe(false);
+  it('creates no backup for a missing config', () => {
+    const missingPath = join(tmpDir, 'fresh.yml');
+    syncModelsToDshConfig(DSH_MODELS_MAP, 3000, { configPath: missingPath });
+    expect(existsSync(missingPath)).toBe(true);
     expect(existsSync(missingPath + '.backup')).toBe(false);
   });
 
@@ -307,22 +320,80 @@ describe('syncModelsToDshConfig', () => {
     expect(result.error).toContain('not a top-level array');
   });
 
-  it('reports a missing llm-pi-ai row', () => {
-    writeFileSync(cfgPath, stringifyYaml([{ id: 'other-row', config: {} }]), 'utf-8');
+  it('creates the llm-pi-ai row when it is missing, preserving the other rows', () => {
+    const raw = '# keep me\n' + stringifyYaml([{ id: 'other-row', config: { keep: true } }]);
+    writeFileSync(cfgPath, raw, 'utf-8');
     const result = syncModelsToDshConfig(DSH_MODELS_MAP, 3000, { configPath: cfgPath });
-    expect(result.success).toBe(false);
-    expect(result.error).toContain('no llm-pi-ai row');
+    expect(result.success).toBe(true);
+
+    const text = readFileSync(cfgPath, 'utf-8');
+    expect(text.startsWith('# keep me')).toBe(true);
+    const doc = parseYaml(text) as Array<Record<string, unknown>>;
+    expect(doc.some((r) => r.id === 'other-row')).toBe(true);
+    const row = doc.find((r) => r.id === 'llm-pi-ai') as Record<string, unknown>;
+    const saros = ((row.config as Record<string, unknown>).providers as Record<string, unknown>)[
+      'saros-proxy'
+    ] as Record<string, unknown>;
+    expect(saros.baseUrl).toBe('http://127.0.0.1:3000/zen/go/v1');
+    expect((saros.models as Array<{ id: string }>).map((m) => m.id)).toEqual([
+      'deepseek-v4-flash',
+      'kimi-k2.5',
+    ]);
   });
 
-  it('reports a missing saros-proxy provider on the row', () => {
+  it('creates the saros-proxy provider on the row when it is missing', () => {
     writeFileSync(
       cfgPath,
-      stringifyYaml([{ id: 'llm-pi-ai', config: { providers: {} } }]),
+      stringifyYaml([{ id: 'llm-pi-ai', config: { providers: {}, keep: 1 } }]),
       'utf-8',
     );
     const result = syncModelsToDshConfig(DSH_MODELS_MAP, 3000, { configPath: cfgPath });
+    expect(result.success).toBe(true);
+
+    const doc = parseYaml(readFileSync(cfgPath, 'utf-8')) as Array<Record<string, unknown>>;
+    const row = doc.find((r) => r.id === 'llm-pi-ai') as Record<string, unknown>;
+    const config = row.config as Record<string, unknown>;
+    expect(config.keep).toBe(1);
+    const saros = (config.providers as Record<string, unknown>)['saros-proxy'] as Record<
+      string,
+      unknown
+    >;
+    expect(saros.baseUrl).toBe('http://127.0.0.1:3000/zen/go/v1');
+    expect(saros.api).toBe('openai-completions');
+    expect(saros.apiKey).toBe('not-used');
+  });
+
+  it('completes an empty provider without overwriting user fields', () => {
+    writeFileSync(
+      cfgPath,
+      stringifyYaml([
+        { id: 'llm-pi-ai', config: { providers: { 'saros-proxy': {} } } },
+      ]),
+      'utf-8',
+    );
+    const result = syncModelsToDshConfig(DSH_MODELS_MAP, 4242, { configPath: cfgPath });
+    expect(result.success).toBe(true);
+
+    const doc = parseYaml(readFileSync(cfgPath, 'utf-8')) as Array<Record<string, unknown>>;
+    const row = doc.find((r) => r.id === 'llm-pi-ai') as Record<string, unknown>;
+    const saros = ((row.config as Record<string, unknown>).providers as Record<string, unknown>)[
+      'saros-proxy'
+    ] as Record<string, unknown>;
+    expect(saros.baseUrl).toBe('http://127.0.0.1:4242/zen/go/v1');
+    expect(saros.api).toBe('openai-completions');
+    expect(saros.apiKey).toBe('not-used');
+  });
+
+  it('rejects a non-empty provider without baseUrl and leaves the file untouched', () => {
+    const raw = stringifyYaml([
+      { id: 'llm-pi-ai', config: { providers: { 'saros-proxy': { api: 'openai-completions' } } } },
+    ]);
+    writeFileSync(cfgPath, raw, 'utf-8');
+    const result = syncModelsToDshConfig(DSH_MODELS_MAP, 3000, { configPath: cfgPath });
     expect(result.success).toBe(false);
-    expect(result.error).toContain('no saros-proxy provider');
+    expect(result.error).toContain('has no baseUrl');
+    expect(result.error).toContain(cfgPath);
+    expect(readFileSync(cfgPath, 'utf-8')).toBe(raw);
   });
 
   it('returns the underlying error when the write fails', () => {
