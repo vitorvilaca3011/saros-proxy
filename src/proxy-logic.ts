@@ -664,6 +664,28 @@ function deriveKeyFailureReason(
 }
 
 /**
+ * Human message from an upstream error body for the 503/502 diagnosis.
+ * Only the provider's error message is relayed: arbitrary extra fields in the
+ * payload (account data, request echoes) must not reach another client.
+ */
+function upstreamErrorDetail(body: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    // Plain-text upstream errors already are the human message; redact them.
+    return redactSecrets(body.slice(0, 200));
+  }
+  const error = (parsed as { error?: unknown } | null)?.error;
+  const message = typeof error === 'string'
+    ? error
+    : (error as { message?: unknown } | undefined)?.message;
+  return typeof message === 'string' && message.trim()
+    ? redactSecrets(message.trim().slice(0, 200))
+    : 'upstream error';
+}
+
+/**
  * Mark a key as failed according to the error type (C2) and record why.
  * - KeyFault / ServerFault: penalise the key (KeyFault disables immediately)
  * - RequestFault / NetworkFault: no penalisation (bad request, or network
@@ -686,9 +708,9 @@ export function markKeyFailed(
     status: info?.status ?? null,
     reason: deriveKeyFailureReason(errorType, info?.status, info?.body),
     at: Date.now(),
-    // The raw body travels to clients in the 503/502 diagnosis; a provider that
-    // echoes the submitted bearer must not leak a working key.
-    detail: info?.body ? redactSecrets(info.body.slice(0, 200)) : null,
+    // Only the provider's message travels in the 503/502 diagnosis. A body
+    // that echoes the submitted bearer must not leak a working key either.
+    detail: info?.body ? upstreamErrorDetail(info.body) : null,
   };
 
   if (errorType === 'KeyFault') {

@@ -56,6 +56,13 @@ import {
 const CANONICAL_CHAT_BASE = '/zen/go/v1';
 
 /**
+ * HTTP statuses whose responses must carry no body. The Fetch spec rejects a
+ * non-null body for these, so a 204/205/304 from the upstream would otherwise
+ * turn into a thrown Response and a 502.
+ */
+const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
+
+/**
  * Resolve the upstream URL for one attempt: per-provider base URL + path
  * remapping. Clients always speak canonical saros routes (/zen/go/v1/<rest>,
  * the opencode-go shape); requests routed to a provider with a different
@@ -500,6 +507,20 @@ function parseRequestBody(bodyText: string): Record<string, unknown> | null {
       : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * True when a non-empty body is not JSON at all. Valid non-object JSON (an
+ * array, a string) is not malformed: the upstream decides what it accepts.
+ */
+function isMalformedJson(bodyText: string): boolean {
+  if (bodyText.length === 0) return false;
+  try {
+    JSON.parse(bodyText);
+    return false;
+  } catch {
+    return true;
   }
 }
 
@@ -1138,7 +1159,7 @@ const standardSuccessHandler: SuccessHandler = async (response, state, requestId
   downstreamHeaders.set('X-Proxy-Key-Label', keyLabel);
   downstreamHeaders.set('X-Proxy-Request-Id', requestId);
   downstreamHeaders.set('X-Proxy-Provider', provider);
-  return new Response(responseBody, {
+  return new Response(NULL_BODY_STATUSES.has(response.status) ? null : responseBody, {
     status: response.status,
     headers: downstreamHeaders,
   });
@@ -1505,6 +1526,20 @@ export function createProxyApp(config: ProxyConfig): Hono {
     // Reject requests whose actual body exceeds the limit
     if (bodyText.length > MAX_BODY_SIZE) {
       return c.json({ error: 'Request body too large', requestId }, 413);
+    }
+
+    // A body declared as JSON but not parseable cannot be forwarded: it would
+    // reach the upstream as-is and come back as a provider-specific 400. Other
+    // content types (multipart audio uploads, octet-stream) are deliberately
+    // forwarded untouched. Rejecting here happens before any key is selected
+    // or usage probe runs.
+    const contentType = c.req.header('content-type') ?? '';
+    if (/^application\/(?:[\w.+-]+\+)?json\b/i.test(contentType) && isMalformedJson(bodyText)) {
+      logger.warn(
+        { evt: 'request.invalid_json', requestId, method, path, bodyLength: bodyText.length },
+        'Rejected request with malformed JSON body',
+      );
+      return c.json({ error: 'Invalid JSON body', requestId }, 400);
     }
 
     maybeRefreshUsage(state, config);
