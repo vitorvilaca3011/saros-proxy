@@ -73,6 +73,18 @@ jobs:
             echo "exists=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          other="$(gh pr list --head "$branch" --state open --json url,baseRefName --jq '.[0] // empty | "\(.baseRefName) \(.url)"')"
+          if [ -n "$other" ]; then
+            other_base="${other%% *}"
+            other_url="${other#* }"
+            if [ "$other_base" = "master" ]; then
+              echo "Release branch ${branch} already exists; its open PR is ${other_url}"
+              echo "exists=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::release/${VERSION} already has an open PR into ${other_base} (${other_url}); retarget that PR to master or close it instead of deleting the branch."
+            exit 1
+          fi
           echo "::error::release/${VERSION} already exists without an open PR; if it is already merged into master, create and push tag v${VERSION} on the merge commit instead of deleting the branch; otherwise delete it or choose a new version."
           exit 1
 
