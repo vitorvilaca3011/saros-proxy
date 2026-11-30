@@ -360,8 +360,8 @@ function writeCaseConfig(stateDir: string, port: number, upstreamPort: number): 
 
 /**
  * One isolated installation per case: HOME/USERPROFILE, XDG_CONFIG_HOME and
- * LOCALAPPDATA all point at the temp dir, so config, pid, log and models.json
- * resolve inside it on every platform.
+ * LOCALAPPDATA all point at the temp dir, so config, pid, log, models.json,
+ * harnesses.json and the probe cache resolve inside it on every platform.
  */
 async function createCase(upstreamPort: number): Promise<LifecycleCase> {
   const home = mkdtempSync(join(tmpdir(), 'saros-lifecycle-e2e-'));

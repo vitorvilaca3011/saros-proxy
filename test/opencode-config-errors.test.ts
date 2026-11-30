@@ -11,8 +11,8 @@ import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import * as fs from 'node:fs';
 
-// Hermetic homedir: getModelsJsonPath() must resolve inside the per-test temp
-// dir, otherwise a real ~/.config/saros/models.json consumes queued
+// Hermetic state dir: getModelsJsonPath() must resolve inside the per-test
+// temp dir, otherwise a real ~/.config/saros/models.json consumes queued
 // readFileSync mocks and breaks the error-path scenarios below.
 const mockHomeRef = vi.hoisted(() => ({ home: '' }));
 vi.mock('node:os', async (importOriginal) => {
@@ -43,6 +43,9 @@ describe('opencode-config error paths', () => {
   beforeEach(() => {
     tmpDir = mkdtempSync(`${tmpdir()}${sep}opencode-config-err-`);
     mockHomeRef.current = tmpDir;
+    // models.json resolves through the OS-native state dir, not homedir.
+    process.env.XDG_CONFIG_HOME = join(tmpDir, '.config');
+    process.env.LOCALAPPDATA = join(tmpDir, '.config');
     // The bundled catalog is read once per process and cached. Warm it here:
     // otherwise its one-time readFileSync would consume a queued per-test mock
     // that belongs to the opencode config read.

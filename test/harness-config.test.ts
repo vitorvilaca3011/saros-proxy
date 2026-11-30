@@ -15,6 +15,7 @@ import {
   mkdtempSync,
   rmSync,
   mkdirSync,
+  statSync,
 } from 'node:fs';
 import * as fs from 'node:fs';
 import { join, sep, dirname } from 'node:path';
@@ -119,6 +120,7 @@ import {
   readHarnessSettings,
   writeHarnessSettings,
   syncModelsInAllHarnesses,
+  getHarnessSettingsPath,
 } from '../src/cli/harness-sync.js';
 import { commandcodeProvider } from '../src/providers/commandcode.js';
 import { opencodeGoProvider } from '../src/providers/opencode-go.js';
@@ -925,6 +927,59 @@ describe('harness selection settings', () => {
 
   it('defaults to opencode when the file is missing (legacy behavior)', () => {
     expect(readHarnessSettings()).toEqual(['opencode']);
+  });
+
+  it('migrates a legacy selection once with a warning and does not rewrite it again', () => {
+    const legacyPath = join(tmpDir, '.config', 'saros', 'harnesses.json');
+    mkdirSync(dirname(legacyPath), { recursive: true });
+    writeFileSync(legacyPath, JSON.stringify({ harnesses: ['pi', 'omp'] }), 'utf-8');
+
+    // Upgrade case: the new state dir is not the legacy ~/.config/saros.
+    const stateHome = join(tmpDir, 'state');
+    process.env.XDG_CONFIG_HOME = stateHome;
+    process.env.LOCALAPPDATA = stateHome;
+    const target = join(stateHome, 'saros', 'harnesses.json');
+    expect(getHarnessSettingsPath()).toBe(target);
+
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      expect(readHarnessSettings()).toEqual(['pi', 'omp']);
+      expect(readFileSync(target, 'utf-8')).toBe(readFileSync(legacyPath, 'utf-8'));
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('migrated'),
+        legacyPath,
+        target,
+      );
+
+      warnSpy.mockClear();
+      const before = statSync(target, { bigint: true }).mtimeNs;
+      expect(readHarnessSettings()).toEqual(['pi', 'omp']);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(statSync(target, { bigint: true }).mtimeNs).toBe(before);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('updateHarnessSettings extends the migrated selection instead of dropping it', () => {
+    const legacyPath = join(tmpDir, '.config', 'saros', 'harnesses.json');
+    mkdirSync(dirname(legacyPath), { recursive: true });
+    writeFileSync(legacyPath, JSON.stringify({ harnesses: ['pi'] }), 'utf-8');
+
+    const stateHome = join(tmpDir, 'state');
+    process.env.XDG_CONFIG_HOME = stateHome;
+    process.env.LOCALAPPDATA = stateHome;
+
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      expect(updateHarnessSettings({ add: ['omp'], remove: [], clear: false })).toEqual([
+        'pi',
+        'omp',
+      ]);
+      expect(readHarnessSettings()).toEqual(['pi', 'omp']);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('returns [] when the file is invalid or an explicit empty list', () => {

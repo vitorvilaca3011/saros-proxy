@@ -9,6 +9,7 @@ import { constants, existsSync, readFileSync, writeFileSync, copyFileSync, mkdir
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { loadModelsCatalog, parseCatalogObject } from '../models-catalog.js';
+import { resolveSarosStateDir } from '../config.js';
 import { asRecord, isEmptyRecord, isNonEmptyString } from './config-shape.js';
 import { DEFAULT_PORT } from '../constants.js';
 import { logger } from '../logger.js';
@@ -127,10 +128,9 @@ export function getDefaultOpencodeConfigPath(): string {
   return jsoncPath; // default to jsonc for new installs
 }
 
-/** Return the path to models.json (source of truth for model definitions). */
+/** Return the path to models.json in the saros state directory. */
 export function getModelsJsonPath(): string {
-  const home = homedir();
-  return join(home, '.config', 'saros', 'models.json');
+  return join(resolveSarosStateDir(), 'models.json');
 }
 
 /**

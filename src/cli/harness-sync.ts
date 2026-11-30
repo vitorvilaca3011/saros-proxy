@@ -8,10 +8,10 @@
  * enable.
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { getSarosDir, type ProxyConfig } from '../config.js';
+import { resolveSarosStateDir, type ProxyConfig } from '../config.js';
 import { syncModelsToOpencodeConfig, type OpencodeConfigResult } from './opencode-config.js';
 import { syncOpencodeModelsWithUpstream } from '../models-sync.js';
 import { syncModelsToPiConfig } from './pi-config.js';
@@ -29,23 +29,49 @@ export interface HarnessSyncResult {
 
 const VALID_HARNESS_IDS: readonly HarnessId[] = ['opencode', 'pi', 'omp', 'dsh'];
 
-/**
- * Saros state directory (same as config.yaml, daemon.log and daemon.pid).
- * Falls back to the legacy `~/.config/saros` shape when no home is
- * determinable, so the CLI stays importable in headless environments and can
- * report the real problem instead of failing at module load.
- */
-function resolveHarnessSettingsDir(): string {
-  try {
-    return getSarosDir();
-  } catch {
-    return join(homedir(), '.config', 'saros');
-  }
-}
-
 /** Path to the harness-selection setting: <saros state dir>/harnesses.json */
 export function getHarnessSettingsPath(): string {
-  return join(resolveHarnessSettingsDir(), 'harnesses.json');
+  return join(resolveSarosStateDir(), 'harnesses.json');
+}
+
+/**
+ * Pre-upgrade location: every version before the state-dir fix wrote here,
+ * regardless of platform or XDG_CONFIG_HOME. It is only a migration source.
+ */
+function getLegacyHarnessSettingsPath(): string {
+  return join(homedir(), '.config', 'saros', 'harnesses.json');
+}
+
+/**
+ * Copy a pre-upgrade selection into the OS-native state dir once.
+ *
+ * Without this an upgrade would silently fall back to the implicit opencode
+ * default, dropping pi/omp/dsh from the boot sync with no log line. The source
+ * file is kept (a selection is user data; copying is safe and reversible).
+ */
+function migrateLegacyHarnessSettings(): void {
+  const target = getHarnessSettingsPath();
+  if (existsSync(target)) return;
+
+  const legacy = getLegacyHarnessSettingsPath();
+  if (resolve(legacy) === resolve(target) || !existsSync(legacy)) return;
+
+  try {
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(legacy, target);
+    logger.warn(
+      'Harness selection migrated from the legacy path %s to %s; the legacy file was kept.',
+      legacy,
+      target,
+    );
+  } catch (err) {
+    logger.warn(
+      'Could not migrate the legacy harness selection from %s to %s: %s',
+      legacy,
+      target,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }
 
 /**
@@ -58,6 +84,7 @@ export function getHarnessSettingsPath(): string {
  * yields `[]` (no sync) rather than guessing.
  */
 export function readHarnessSettings(): HarnessId[] {
+  migrateLegacyHarnessSettings();
   const path = getHarnessSettingsPath();
   if (!existsSync(path)) return ['opencode'];
   try {
@@ -147,6 +174,7 @@ export function updateHarnessSettings(op: Omit<HarnessCommandArgs, 'errors'>): H
     writeHarnessSettings([]);
     return [];
   }
+  migrateLegacyHarnessSettings();
   const settingsExist = existsSync(getHarnessSettingsPath());
   const base = op.add.length > 0 && !settingsExist ? [] : readHarnessSettings();
   const next = base.filter((id) => !op.remove.includes(id));

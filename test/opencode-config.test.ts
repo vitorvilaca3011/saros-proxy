@@ -532,8 +532,10 @@ describe('OpenCode Config Integration', () => {
   // -----------------------------------------------------------------------
 
   describe('getModelsJsonPath', () => {
-    it('returns models.json path under the home config dir', () => {
+    it('returns models.json in the saros state dir', () => {
       vi.mocked(homedir).mockReturnValue(tmpDir);
+      process.env.XDG_CONFIG_HOME = join(tmpDir, '.config');
+      process.env.LOCALAPPDATA = join(tmpDir, '.config');
 
       expect(getModelsJsonPath()).toBe(join(tmpDir, '.config', 'saros', 'models.json'));
     });
@@ -577,6 +579,8 @@ describe('OpenCode Config Integration', () => {
 
     it('loads from default models.json path when no path given', () => {
       vi.mocked(homedir).mockReturnValue(tmpDir);
+      process.env.XDG_CONFIG_HOME = join(tmpDir, '.config');
+      process.env.LOCALAPPDATA = join(tmpDir, '.config');
       const modelsPath = join(tmpDir, '.config', 'saros', 'models.json');
       const models = { 'gpt-test': { name: 'GPT Test' } };
       mkdirSync(dirname(modelsPath), { recursive: true });

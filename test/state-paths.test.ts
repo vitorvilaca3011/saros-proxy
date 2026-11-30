@@ -22,6 +22,7 @@ vi.mock('node:os', async (importOriginal) => {
 });
 
 import { getHarnessSettingsPath } from '../src/cli/harness-sync.js';
+import { getModelsJsonPath } from '../src/cli/opencode-config.js';
 import { getProbeCachePath } from '../src/probe-cache.js';
 
 const originalPlatform = process.platform;
@@ -58,6 +59,7 @@ describe('state file paths', () => {
         process.env.XDG_CONFIG_HOME = xdg;
         expect(getHarnessSettingsPath()).toBe(join(xdg, 'saros', 'harnesses.json'));
         expect(getProbeCachePath()).toBe(join(xdg, 'saros', 'probe-cache.json'));
+        expect(getModelsJsonPath()).toBe(join(xdg, 'saros', 'models.json'));
       });
     }
   });
@@ -68,6 +70,7 @@ describe('state file paths', () => {
       process.env.LOCALAPPDATA = localAppData;
       expect(getHarnessSettingsPath()).toBe(join(localAppData, 'saros', 'harnesses.json'));
       expect(getProbeCachePath()).toBe(join(localAppData, 'saros', 'probe-cache.json'));
+      expect(getModelsJsonPath()).toBe(join(localAppData, 'saros', 'models.json'));
     });
   });
 
@@ -76,6 +79,7 @@ describe('state file paths', () => {
       mockHomeRef.current = '';
       expect(getHarnessSettingsPath()).toBe(join('', '.config', 'saros', 'harnesses.json'));
       expect(getProbeCachePath()).toBe(join('', '.config', 'saros', 'probe-cache.json'));
+      expect(getModelsJsonPath()).toBe(join('', '.config', 'saros', 'models.json'));
     });
   });
 });

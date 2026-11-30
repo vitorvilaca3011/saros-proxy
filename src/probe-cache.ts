@@ -8,8 +8,7 @@
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { homedir } from 'node:os';
-import { getSarosDir } from './config.js';
+import { resolveSarosStateDir } from './config.js';
 import { PROBE_CACHE_TTL_MS } from './constants.js';
 
 // ---------------------------------------------------------------------------
@@ -38,22 +37,9 @@ export interface ProbeCacheFile {
 // Path
 // ---------------------------------------------------------------------------
 
-/**
- * Saros state directory (same as config.yaml, daemon.log and daemon.pid).
- * Falls back to the legacy `~/.config/saros` shape when no home is
- * determinable, so importing the module cannot fail on an env with no home.
- */
-function resolveProbeCacheDir(): string {
-  try {
-    return getSarosDir();
-  } catch {
-    return join(homedir(), '.config', 'saros');
-  }
-}
-
 /** Return the file path for the probe cache (saros state dir). */
 export function getProbeCachePath(): string {
-  return join(resolveProbeCacheDir(), 'probe-cache.json');
+  return join(resolveSarosStateDir(), 'probe-cache.json');
 }
 
 // ---------------------------------------------------------------------------

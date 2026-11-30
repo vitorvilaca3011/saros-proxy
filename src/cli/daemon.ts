@@ -40,7 +40,7 @@ import { mergeMissingModels, parseCatalogObject, serializeCatalogObject } from '
 import { formatKeyBlock } from './key-state.js';
 import { logger } from '../logger.js';
 import { checkForUpdate } from './update-check.js';
-import { loadConfig, getSarosDir, type ProxyConfig } from '../config.js';
+import { loadConfig, resolveSarosStateDir, type ProxyConfig } from '../config.js';
 import { DAEMON_SYNC_TIMEOUT_MS } from '../constants.js';
 import { syncModelsInAllHarnesses, readHarnessSettings } from './harness-sync.js';
 
@@ -50,20 +50,10 @@ import { syncModelsInAllHarnesses, readHarnessSettings } from './harness-sync.js
 
 /**
  * State dir: same resolver as config.yaml, so on Windows everything (config,
- * pid, log) lives under %LOCALAPPDATA%\saros — the pid file used to sit in
- * ~/.config/saros there while the config sat elsewhere.
+ * pid, log, models.json) lives under %LOCALAPPDATA%\saros — the pid file used
+ * to sit in ~/.config/saros there while the config sat elsewhere.
  */
-function resolveStateDir(): string {
-  try {
-    return getSarosDir();
-  } catch {
-    // No determinable home (headless test env): the legacy shape keeps the
-    // CLI importable instead of failing before it can report anything.
-    return pathJoin(homedir(), '.config', 'saros');
-  }
-}
-
-const PID_DIR = resolveStateDir();
+const PID_DIR = resolveSarosStateDir();
 const PID_FILE = pathJoin(PID_DIR, 'daemon.pid');
 const DAEMON_LOG = pathJoin(PID_DIR, 'daemon.log');
 /**
@@ -408,7 +398,7 @@ function readLogSince(offset: number): string {
 }
 
 /**
- * Ensure models.json exists at ~/.config/saros/models.json.
+ * Ensure models.json exists in the saros state directory (next to config.yaml).
  *
  * A missing file is seeded from the bundle. An existing file is the user's:
  * a value they customized is never overwritten, but bundle keys they lack are

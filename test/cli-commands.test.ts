@@ -40,7 +40,7 @@ const mockCreateProxyApp = vi.hoisted(() => vi.fn());
 vi.mock('../src/config.js', () => ({
   loadConfig: mockLoadConfig,
   getDefaultConfigPath: mockConfigDefaultPath,
-  getSarosDir: vi.fn(() => '/mock/saros'),
+  resolveSarosStateDir: vi.fn(() => '/mock/saros'),
 }));
 vi.mock('../src/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
