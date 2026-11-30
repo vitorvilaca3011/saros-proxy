@@ -2,8 +2,6 @@
 
 Every option can be set via YAML (`config.yaml`), environment variables or CLI flags, plus the key format and at-rest encryption. Priority is CLI > YAML > env vars > defaults.
 
-Every option can be set via YAML (`config.yaml`), environment variables, or CLI flags. Priority: CLI > YAML > env vars > defaults.
-
 ## Options
 
 | Option | CLI Flag | Env Variable | Default | Notes |

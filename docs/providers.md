@@ -62,7 +62,7 @@ afterwards.
 ## CommandCode specifics
 
 - **Cloudflare sits in front of the API.** A missing or browser-like `User-Agent` gets
-  `403 error code: 1010`; the provider sends the CLI identity instead. The same wall protects the
+  `403 error code: 1010`; Saros sends the CLI identity instead. The same wall protects the
   `/alpha` routes, which is why a bare `curl` can fail where the proxy succeeds.
 - **`reasoning_effort` is whitelisted.** A value outside `off|low|medium|high|xhigh|max` is a
   `400 invalid_request_error` with `param: reasoning_effort`. Known aliases (`minimal` → `low`, and the
@@ -71,12 +71,17 @@ afterwards.
   would fail only on the keys of one provider — a `RequestFault`, which is never retried.
 - **Model ids carry the vendor prefix** (`deepseek/deepseek-v4.1-flash`, not `deepseek-v4.1-flash`); a
   bare name answers `400 unsupported_model`, which looks like a broken endpoint.
-- **`claude-*` models are served only over `/messages`.** The proxy relays chat/completions shapes, so
-  `claude-*` is not in the served catalogue: calling `/v1/chat/completions` with one answers
-  `unsupported_model` (verified live). The endpoint field in the catalogue, not the id prefix, is what
+- **`claude-*` is advertised for `/messages` only.** CommandCode's catalogue lists those entries without
+  `/chat/completions`, so a chat request with one answers `unsupported_model` (verified live) while
+  `/v1/messages` is forwarded normally. The catalogue's endpoint field, not the id prefix, is what
   decides.
-- **A plan error is not a credential error.** A `403 MODEL_NOT_IN_PLAN` means the key is valid and the
-  plan does not include that model. Settle validity first (the smoke test below) before blaming the key.
+
+
+## Shared behaviour: a plan error is not a credential error
+
+A `403 MODEL_NOT_IN_PLAN` means the key is valid and the plan does not include that model. Settle
+validity first (the smoke test below) before blaming the key. Both upstreams can answer it, and the
+code does not attribute the status to one provider — do not read a provider from the error alone.
 
 ## Smoke test (key identification)
 

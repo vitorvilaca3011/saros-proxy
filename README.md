@@ -248,16 +248,14 @@ hot-reloads the pool, so the daemon keeps the keys it booted with until it is re
 |---|---|
 | [Architecture][architecture] | Request lifecycle, usage-weighted rotation, circuit breaker, streaming, concurrency, and what is deliberately not enforced. |
 | [Configuration][configuration] | Every option, the key format, at-rest encryption, CLI flags. |
-| [Usage][usage] | Request shapes, daemon control, model sync, provider pins. |
+| [Usage][usage] | Request shapes, daemon control, model sync. |
 | [Harnesses][harnesses] | OpenCode, pi, oh-my-pi and dsh: paths, what `configharness` writes. |
-| [Providers][providers] | OpenCode-Go versus CommandCode: prefixes, quotas, headers, where they differ. |
+| [Providers][providers] | OpenCode-Go versus CommandCode: prefixes, quotas, headers, per-provider pins. |
 | [Difficulties][difficulties] | Symptom to cause to fix: the traps that cost real debugging time. |
 | [Troubleshooting][troubleshooting] | What to check, in order, when something fails. |
 | [Security][security] | Threat model for keys at rest, reporting a vulnerability. |
 | [Development][development] | Tests, gates, project layout, branch model. |
 | [LLM instructions][llm] | The prompt-install path, written for an assistant to follow. |
-
----
 
 ---
 

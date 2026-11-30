@@ -68,8 +68,8 @@ CommandCode for the first seconds after boot.
 **Cause.** `logUpstreamError` writes `bodyPrefix` only for `kind: 'standard'`. A streaming 4xx arrives
 as `{status, keyLabel, durationMs}` with no reason at all.
 
-**Avoided by.** `SAROS_CAPTURE_4XX=1`, which writes the full request and response of a 4xx under the
-state dir (`captureFailedRequest` in `src/proxy.ts`), and by reading the client's own saved payloads
+**Avoided by.** `SAROS_CAPTURE_4XX=1`, which writes the request body (up to 100 kB) and the upstream error of a
+4xx under the state dir (`captureFailedRequest` in `src/proxy.ts`), and by reading the client's own saved payloads
 when a harness keeps them (OMP writes `~/.omp/logs/http-400-requests/*.json`). The gap is still there:
 the streaming branch logs `{status, kind, durationMs}` and no body. Treat that as a known limitation of
 the log, not as evidence that the upstream said nothing.
