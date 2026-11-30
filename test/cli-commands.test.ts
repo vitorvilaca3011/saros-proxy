@@ -13,6 +13,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockLoadConfig = vi.hoisted(() => vi.fn());
 const mockSyncInAllHarnesses = vi.hoisted(() => vi.fn());
+const mockConfigureHarnesses = vi.hoisted(() => vi.fn());
 const mockReadHarnessSettings = vi.hoisted(() => vi.fn());
 const mockWriteHarnessSettings = vi.hoisted(() => vi.fn());
 const mockParseHarnessCommandArgs = vi.hoisted(() => vi.fn());
@@ -54,6 +55,8 @@ vi.mock('../src/cli/daemon.js', () => ({
 vi.mock('../src/cli/opencode-config.js', () => ({
   syncModelsToOpencodeConfig: mockSyncModels,
   getDefaultOpencodeConfigPath: mockGetDefaultConfigPath,
+  hasOpencodeEndpoint: vi.fn(() => true),
+  stripJsoncComments: vi.fn((text: string) => text),
 }));
 vi.mock('../src/cli/autostart.js', () => ({
   autostartInstall: mockAutostartInstall,
@@ -74,6 +77,7 @@ vi.mock('../src/models-sync.js', () => ({
 }));
 vi.mock('../src/cli/harness-sync.js', () => ({
   syncModelsInAllHarnesses: mockSyncInAllHarnesses,
+  configureHarnesses: mockConfigureHarnesses,
   readHarnessSettings: mockReadHarnessSettings,
   writeHarnessSettings: mockWriteHarnessSettings,
   parseHarnessCommandArgs: mockParseHarnessCommandArgs,
@@ -326,7 +330,7 @@ describe('CLI: configharness subcommand', () => {
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Enabled harnesses: omp, pi'));
   });
 
-  it('adds harnesses and prints the new selection — exits 0', async () => {
+  it('adds harnesses, configures them and prints the new selection — exits 0', async () => {
     process.argv = ['node', 'saros-proxy', 'configharness', 'omp', 'pi'];
     vi.resetModules();
     mockParseHarnessCommandArgs.mockReturnValue({
@@ -336,6 +340,11 @@ describe('CLI: configharness subcommand', () => {
       errors: [],
     });
     mockUpdateHarnessSettings.mockReturnValue(['omp', 'pi']);
+    mockLoadConfig.mockReturnValue({ port: 3999 });
+    mockConfigureHarnesses.mockResolvedValue([
+      { harness: 'omp', result: { success: true, path: '/mock/omp.yml' } },
+      { harness: 'pi', result: { success: true, path: '/mock/pi.json' } },
+    ]);
     mockProcessExit();
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
@@ -346,7 +355,31 @@ describe('CLI: configharness subcommand', () => {
       remove: [],
       clear: false,
     });
+    expect(mockConfigureHarnesses).toHaveBeenCalledWith(['omp', 'pi'], 3999);
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Enabled harnesses: omp, pi'));
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('✓ omp configured at /mock/omp.yml'));
+  });
+
+  it('exits 1 naming the harness that could not be configured', async () => {
+    process.argv = ['node', 'saros-proxy', 'configharness', 'dsh'];
+    vi.resetModules();
+    mockParseHarnessCommandArgs.mockReturnValue({
+      add: ['dsh'],
+      remove: [],
+      clear: false,
+      errors: [],
+    });
+    mockUpdateHarnessSettings.mockReturnValue(['dsh']);
+    mockLoadConfig.mockReturnValue({ port: 3000 });
+    mockConfigureHarnesses.mockResolvedValue([
+      { harness: 'dsh', result: { success: false, error: 'dsh provider has no baseUrl' } },
+    ]);
+    mockProcessExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(import('../src/index.js')).rejects.toThrow('process.exit(1)');
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('✗ dsh: dsh provider has no baseUrl'));
   });
 
   it('removes a harness via --remove — exits 0', async () => {

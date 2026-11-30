@@ -9,6 +9,8 @@ import { constants, existsSync, readFileSync, writeFileSync, copyFileSync, mkdir
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { loadModelsCatalog, parseCatalogObject } from '../models-catalog.js';
+import { asRecord, isEmptyRecord } from './config-shape.js';
+import { DEFAULT_PORT } from '../constants.js';
 import { logger } from '../logger.js';
 
 // ---------------------------------------------------------------------------
@@ -265,33 +267,67 @@ export function updateOpencodeConfig(
 // ---------------------------------------------------------------------------
 
 /**
- * Sync models from models.json into an existing opencode.json.
+ * Whether the saros-proxy provider names a reachable endpoint. A provider
+ * without these fields cannot talk to the proxy, so writing only `models`
+ * would report success for a broken config.
+ */
+export function hasOpencodeEndpoint(provider: Record<string, unknown>): boolean {
+  const options = asRecord(provider.options);
+  return typeof provider.npm === 'string' && typeof options?.baseURL === 'string';
+}
+
+/**
+ * Sync models from models.json into an opencode.json.
  * Only replaces the `saros-proxy.models` field — preserves everything else.
+ *
+ * When the file or the provider is missing (or the provider is empty),
+ * delegates to `updateOpencodeConfig` so the setup path creates the complete
+ * provider instead of failing. A non-empty provider without `npm` and
+ * `options.baseURL` is user-owned and rejected: only the model list is
+ * ever synced into a working provider.
  *
  * @param options.configPath — Explicit path to opencode.json (optional, for testing)
  * @param options.modelsPath — Explicit path to models.json (optional, for testing)
+ * @param options.port — Proxy port used when the provider must be created
  * @returns Result object with success status and path
  */
 export function syncModelsToOpencodeConfig(
-  options: { configPath?: string; modelsPath?: string } = {},
+  options: { configPath?: string; modelsPath?: string; port?: number } = {},
 ): OpencodeConfigResult {
   const configPath = options.configPath ?? getDefaultOpencodeConfigPath();
+  const port = options.port ?? DEFAULT_PORT;
 
   if (!existsSync(configPath)) {
-    return { success: false, error: 'opencode config not found at ' + configPath };
+    const seeded = updateOpencodeConfig(port, { configPath });
+    if (seeded.success) logger.info('opencode: created config at %s', configPath);
+    return seeded;
   }
 
   try {
     const config = readJsoncConfigFile(configPath);
 
-    const provider = config.provider as Record<string, unknown> | undefined;
-    if (!provider) {
-      return { success: false, error: 'Config has no "provider" section' };
+    const provider = asRecord(config.provider);
+    const rawSaros = provider?.['saros-proxy'];
+    const sarosProvider = asRecord(rawSaros);
+    if (rawSaros !== undefined && !sarosProvider) {
+      return { success: false, path: configPath, error: 'saros-proxy provider config is malformed' };
     }
 
-    const sarosProvider = provider['saros-proxy'];
-    if (!sarosProvider || typeof sarosProvider !== 'object' || Array.isArray(sarosProvider)) {
-      return { success: false, error: 'saros-proxy provider config is missing or malformed' };
+    // Missing or empty provider: the setup path owns its full shape.
+    if (!provider || !sarosProvider || isEmptyRecord(sarosProvider)) {
+      const seeded = updateOpencodeConfig(port, { configPath });
+      if (seeded.success) {
+        logger.info('opencode: created saros-proxy provider in %s', configPath);
+      }
+      return seeded;
+    }
+
+    if (!hasOpencodeEndpoint(sarosProvider)) {
+      return {
+        success: false,
+        path: configPath,
+        error: `opencode provider saros-proxy in ${configPath} has no npm or options.baseURL`,
+      };
     }
 
     // Backup before modifying (never overwrite existing backup)
@@ -303,8 +339,7 @@ export function syncModelsToOpencodeConfig(
     }
 
     // Load models from models.json (source of truth)
-    const models = loadModelsFromJson(options.modelsPath);
-    (sarosProvider as Record<string, unknown>).models = models;
+    sarosProvider.models = loadModelsFromJson(options.modelsPath);
 
     // Write
     const json = JSON.stringify(config, null, 2);

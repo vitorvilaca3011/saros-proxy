@@ -218,7 +218,14 @@ describe('opencode-config error paths', () => {
     const configPath = join(tmpDir, 'opencode.json');
     fs.writeFileSync(
       configPath,
-      JSON.stringify({ provider: { 'saros-proxy': { options: {} } } }),
+      JSON.stringify({
+        provider: {
+          'saros-proxy': {
+            npm: '@ai-sdk/openai-compatible',
+            options: { baseURL: 'http://127.0.0.1:3000/zen/go/v1' },
+          },
+        },
+      }),
       'utf-8',
     );
 
@@ -256,7 +263,18 @@ describe('opencode-config error paths', () => {
 
   it('sync returns error on verify failure when no backup can be restored', () => {
     const configPath = join(tmpDir, 'opencode.json');
-    const existing = JSON.stringify({ provider: { 'saros-proxy': {} } }, null, 2);
+    const existing = JSON.stringify(
+      {
+        provider: {
+          'saros-proxy': {
+            npm: '@ai-sdk/openai-compatible',
+            options: { baseURL: 'http://127.0.0.1:3000/zen/go/v1' },
+          },
+        },
+      },
+      null,
+      2,
+    );
     fs.writeFileSync(configPath, existing, 'utf-8');
 
     // Prevent the backup from being created so the restore branch has
@@ -302,7 +320,14 @@ describe('opencode-config error paths', () => {
   it('sync restores from backup and returns error when verify read fails', () => {
     const configPath = join(tmpDir, 'opencode.json');
     const existing = JSON.stringify(
-      { provider: { 'saros-proxy': { options: {} } } },
+      {
+        provider: {
+          'saros-proxy': {
+            npm: '@ai-sdk/openai-compatible',
+            options: { baseURL: 'http://127.0.0.1:3000/zen/go/v1' },
+          },
+        },
+      },
       null,
       2,
     );
@@ -326,7 +351,18 @@ describe('opencode-config error paths', () => {
 
   it('sync restores from backup and returns error when verify parse fails', () => {
     const configPath = join(tmpDir, 'opencode.json');
-    const existing = JSON.stringify({ provider: { 'saros-proxy': {} } }, null, 2);
+    const existing = JSON.stringify(
+      {
+        provider: {
+          'saros-proxy': {
+            npm: '@ai-sdk/openai-compatible',
+            options: { baseURL: 'http://127.0.0.1:3000/zen/go/v1' },
+          },
+        },
+      },
+      null,
+      2,
+    );
     fs.writeFileSync(configPath, existing, 'utf-8');
 
     // First read (initial load) returns the valid existing content.

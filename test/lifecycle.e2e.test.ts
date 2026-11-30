@@ -35,7 +35,7 @@ import { createServer as createHttpsServer, type Server as HttpsServer } from 'n
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stringify as stringifyYaml } from 'yaml';
+import { stringify as stringifyYaml, parse as parseYaml } from 'yaml';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const BINARY = join(REPO_ROOT, 'dist', 'index.js');
@@ -553,6 +553,61 @@ describe('daemon lifecycle e2e (real binary)', () => {
       expect(started.health.status).toBe('ok');
       expect(started.health.version).toBe(PACKAGE_VERSION);
       expect(started.health.keyCount).toBe(1);
+    } finally {
+      await cleanupCase(c);
+    }
+  });
+
+  it('configharness pi on a clean HOME selects only pi and exits 0', async () => {
+    const c = await createCase(upstream.port);
+    try {
+      const result = await runCli(c, ['configharness', 'pi'], 120_000);
+      expect(result.code, diagnostics(c, result)).toBe(0);
+      expect(result.stdout).toContain('Enabled harnesses: pi');
+      expect(result.stdout).not.toContain('opencode');
+
+      const harnessSettings = JSON.parse(
+        readFileSync(join(c.stateDir, 'harnesses.json'), 'utf-8'),
+      ) as { harnesses?: string[] };
+      expect(harnessSettings.harnesses).toEqual(['pi']);
+      expect(existsSync(join(c.home, '.pi', 'agent', 'models.json'))).toBe(true);
+    } finally {
+      await cleanupCase(c);
+    }
+  });
+
+  it('configharness omp on a clean HOME writes the provider and sync-models keeps it', async () => {
+    const c = await createCase(upstream.port);
+    try {
+      const configure = await runCli(c, ['configharness', 'omp'], 120_000);
+      expect(configure.code, diagnostics(c, configure)).toBe(0);
+      expect(configure.stdout).toContain('✓ omp configured at');
+
+      const harnessSettings = JSON.parse(
+        readFileSync(join(c.stateDir, 'harnesses.json'), 'utf-8'),
+      ) as { harnesses?: string[] };
+      expect(harnessSettings.harnesses).toEqual(['omp']);
+
+      const ompPath = join(c.home, '.omp', 'agent', 'models.yml');
+      expect(existsSync(ompPath)).toBe(true);
+      const seeded = parseYaml(readFileSync(ompPath, 'utf-8')) as {
+        providers?: Record<string, Record<string, unknown>>;
+      };
+      const saros = seeded.providers?.['saros-proxy'];
+      expect(saros?.baseUrl).toBe(`http://127.0.0.1:${c.port}/zen/go/v1`);
+      expect(Array.isArray(saros?.models)).toBe(true);
+      expect((saros?.models as unknown[]).length).toBeGreaterThan(0);
+
+      const sync = await runCli(c, ['sync-models'], 120_000);
+      expect(sync.code, diagnostics(c, sync)).toBe(0);
+      expect(sync.stdout).toContain('✓ omp synced to');
+
+      const synced = parseYaml(readFileSync(ompPath, 'utf-8')) as {
+        providers?: Record<string, Record<string, unknown>>;
+      };
+      const syncedSaros = synced.providers?.['saros-proxy'];
+      expect(syncedSaros?.baseUrl).toBe(`http://127.0.0.1:${c.port}/zen/go/v1`);
+      expect((syncedSaros?.models as unknown[]).length).toBeGreaterThan(0);
     } finally {
       await cleanupCase(c);
     }

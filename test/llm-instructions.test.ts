@@ -195,7 +195,7 @@ describe('LLM Instructions Smoke Test', () => {
       const section = LLM_INSTRUCTIONS.slice(start, end);
 
       const rows = [
-        ['OpenCode', 'oc', '~/.config/opencode/opencode.json'],
+        ['OpenCode', 'oc', '~/.config/opencode/opencode.jsonc'],
         ['oh-my-pi', 'omp', '~/.omp/agent/models.yml'],
         ['pi', 'pi', '~/.pi/agent/models.json'],
         ['dsh', 'dsh', '~/.dsh/profiles/web/cordis.patch.yml'],

@@ -709,18 +709,28 @@ describe('addMissingModelsToOpencodeConfig', () => {
 
   it('returns success:false if config has no provider section', () => {
     const configPath = writeConfig(tmpDir, { version: '1.0', other: true });
-    const result = addMissingModelsToOpencodeConfig(configPath, ['m1']);
-    expect(result.success).toBe(false);
-    expect(result.error).toContain('no "provider" section');
+    const result = addMissingModelsToOpencodeConfig(configPath, ['m1'], undefined, 3999);
+    expect(result.success).toBe(true);
+    const updated = JSON.parse(readFileSync(configPath, 'utf-8')) as Record<string, unknown>;
+    expect(updated.version).toBe('1.0');
+    const saros = (updated.provider as Record<string, unknown>)['saros-proxy'] as Record<
+      string,
+      unknown
+    >;
+    expect(saros.options).toEqual({ baseURL: 'http://127.0.0.1:3999/zen/go/v1', apiKey: 'not-used' });
+    expect((saros.models as Record<string, unknown>)['m1']).toBeDefined();
   });
 
-  it('returns success:false if saros-proxy provider missing', () => {
+  it('creates the saros-proxy provider when it is missing, preserving other providers', () => {
     const configPath = writeConfig(tmpDir, {
       provider: { 'other-provider': { models: {} } },
     });
     const result = addMissingModelsToOpencodeConfig(configPath, ['m1']);
-    expect(result.success).toBe(false);
-    expect(result.error).toContain('saros-proxy');
+    expect(result.success).toBe(true);
+    const updated = JSON.parse(readFileSync(configPath, 'utf-8')) as Record<string, unknown>;
+    const providers = updated.provider as Record<string, unknown>;
+    expect(providers['other-provider']).toEqual({ models: {} });
+    expect((providers['saros-proxy'] as Record<string, unknown>).models).toHaveProperty('m1');
   });
 
   it('saros-proxy is null returns error', () => {
@@ -747,6 +757,7 @@ describe('addMissingModelsToOpencodeConfig', () => {
         'saros-proxy': {
           npm: '@ai-sdk/openai-compatible',
           name: 'Saros',
+          options: { baseURL: 'http://127.0.0.1:3000/zen/go/v1' },
           models: null,
         },
       },
@@ -880,15 +891,16 @@ describe('addMissingModelsToOpencodeConfig', () => {
 
   it('uses models.dev metadata when provided — adds cost and modalities', () => {
     const configPath = join(tmpDir, 'opencode.json');
-    writeFileSync(configPath, JSON.stringify({
-      provider: {
-        'saros-proxy': {
-          models: {
-            'existing-model': { id: 'existing-model', name: 'Existing' },
-          },
-        },
-      },
-    }, null, 2));
+    writeFileSync(
+      configPath,
+      JSON.stringify(
+        sarosProviderBlock({
+          'existing-model': { id: 'existing-model', name: 'Existing' },
+        }),
+        null,
+        2,
+      ),
+    );
 
     const devMetadata: Record<string, Record<string, unknown>> = {
       'new-model': {
@@ -926,13 +938,7 @@ describe('addMissingModelsToOpencodeConfig', () => {
 
   it('uses the bundled entry without modelsDevMetadata', () => {
     const configPath = join(tmpDir, 'opencode.json');
-    writeFileSync(configPath, JSON.stringify({
-      provider: {
-        'saros-proxy': {
-          models: {},
-        },
-      },
-    }, null, 2));
+    writeFileSync(configPath, JSON.stringify(sarosProviderBlock(), null, 2));
 
     const result = addMissingModelsToOpencodeConfig(configPath, ['deepseek-v4-pro']);
     expect(result.success).toBe(true);
@@ -953,15 +959,16 @@ describe('addMissingModelsToOpencodeConfig', () => {
 
   it('enriches existing model with missing cost field from models.dev metadata', () => {
     const configPath = join(tmpDir, 'opencode.json');
-    writeFileSync(configPath, JSON.stringify({
-      provider: {
-        'saros-proxy': {
-          models: {
-            'existing-a': { id: 'existing-a', name: 'Existing A', tools: true },
-          },
-        },
-      },
-    }, null, 2));
+    writeFileSync(
+      configPath,
+      JSON.stringify(
+        sarosProviderBlock({
+          'existing-a': { id: 'existing-a', name: 'Existing A', tools: true },
+        }),
+        null,
+        2,
+      ),
+    );
 
     const devMetadata: Record<string, Record<string, unknown>> = {
       'existing-a': {
@@ -993,20 +1000,21 @@ describe('addMissingModelsToOpencodeConfig', () => {
 
   it('does not overwrite existing fields during enrichment', () => {
     const configPath = join(tmpDir, 'opencode.json');
-    writeFileSync(configPath, JSON.stringify({
-      provider: {
-        'saros-proxy': {
-          models: {
-            'custom-model': {
-              id: 'custom-model',
-              name: 'My Custom Name',
-              cost: { input: 9.99, output: 19.99 }, // manually set
-              limit: { context: 99999, output: 99999 },
-            },
+    writeFileSync(
+      configPath,
+      JSON.stringify(
+        sarosProviderBlock({
+          'custom-model': {
+            id: 'custom-model',
+            name: 'My Custom Name',
+            cost: { input: 9.99, output: 19.99 }, // manually set
+            limit: { context: 99999, output: 99999 },
           },
-        },
-      },
-    }, null, 2));
+        }),
+        null,
+        2,
+      ),
+    );
 
     const devMetadata: Record<string, Record<string, unknown>> = {
       'custom-model': {
@@ -1035,23 +1043,17 @@ describe('addMissingModelsToOpencodeConfig', () => {
 
   it('returns early when nothing to enrich and no missing models', () => {
     const configPath = join(tmpDir, 'opencode.json');
-    const original = {
-      provider: {
-        'saros-proxy': {
-          models: {
-            'complete-model': {
-              id: 'complete-model',
-              name: 'Complete',
-              cost: { input: 1, output: 2 },
-              limit: { context: 100, output: 100 },
-              modalities: { input: ['text'], output: ['text'] },
-              tool_call: true,
-              reasoning: true,
-            },
-          },
-        },
+    const original = sarosProviderBlock({
+      'complete-model': {
+        id: 'complete-model',
+        name: 'Complete',
+        cost: { input: 1, output: 2 },
+        limit: { context: 100, output: 100 },
+        modalities: { input: ['text'], output: ['text'] },
+        tool_call: true,
+        reasoning: true,
       },
-    };
+    });
     writeFileSync(configPath, JSON.stringify(original, null, 2));
 
     // Pass metadata but model already has all safe fields
@@ -1250,9 +1252,7 @@ describe('syncOpencodeModelsWithUpstream', () => {
     ));
 
     const configPath = join(tmpDir, 'opencode.json');
-    writeFileSync(configPath, JSON.stringify({
-      provider: { 'saros-proxy': { models: {} } },
-    }, null, 2));
+    writeFileSync(configPath, JSON.stringify(sarosProviderBlock(), null, 2));
 
     const result = await syncOpencodeModelsWithUpstream(
       testConfig,
@@ -1293,9 +1293,7 @@ describe('syncOpencodeModelsWithUpstream', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')));
 
     const configPath = join(tmpDir, 'opencode.json');
-    writeFileSync(configPath, JSON.stringify({
-      provider: { 'saros-proxy': { models: {} } },
-    }, null, 2));
+    writeFileSync(configPath, JSON.stringify(sarosProviderBlock(), null, 2));
 
     const result = await syncOpencodeModelsWithUpstream(
       testConfig,
@@ -1331,9 +1329,7 @@ describe('syncOpencodeModelsWithUpstream', () => {
     ));
 
     const configPath = join(tmpDir, 'opencode.json');
-    writeFileSync(configPath, JSON.stringify({
-      provider: { 'saros-proxy': { models: {} } },
-    }, null, 2));
+    writeFileSync(configPath, JSON.stringify(sarosProviderBlock(), null, 2));
 
     const result = await syncOpencodeModelsWithUpstream(
       testConfig,

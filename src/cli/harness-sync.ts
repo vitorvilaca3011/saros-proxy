@@ -18,6 +18,7 @@ import { syncModelsToPiConfig } from './pi-config.js';
 import { syncModelsToOmpConfig } from './omp-config.js';
 import { syncModelsToDshConfig } from './dsh-config.js';
 import { buildCanonicalModels } from './harness-models.js';
+import { logger } from '../logger.js';
 
 export type HarnessId = 'opencode' | 'pi' | 'omp' | 'dsh';
 
@@ -117,11 +118,13 @@ export function parseHarnessCommandArgs(args: string[]): HarnessCommandArgs {
  * Apply an add/remove/clear operation to the harness selection.
  *
  * Additive by design: names are merged into the current selection, so
- * `configharness omp` followed by `configharness pi` enables both. The merge
- * starts from the effective selection — including the implicit opencode
- * default when no settings file exists — so an add cannot drop it and a
- * remove of that default is applied. A command that leaves the selection
- * unchanged writes nothing, keeping the implicit default implicit.
+ * `configharness omp` followed by `configharness pi` enables both.
+ *
+ * An add starts from the EXPLICIT selection only. On a fresh install the
+ * effective default (`['opencode']`, kept for legacy syncs) is not part of
+ * `configharness pi`: the result is `['pi']`, never `['opencode', 'pi']`.
+ * Remove/clear keep the previous semantics, where the implicit default is
+ * part of the selection and can be removed.
  *
  * @returns the resulting selection after the write.
  */
@@ -130,7 +133,8 @@ export function updateHarnessSettings(op: Omit<HarnessCommandArgs, 'errors'>): H
     writeHarnessSettings([]);
     return [];
   }
-  const base = readHarnessSettings();
+  const settingsExist = existsSync(getHarnessSettingsPath());
+  const base = op.add.length > 0 && !settingsExist ? [] : readHarnessSettings();
   const next = base.filter((id) => !op.remove.includes(id));
   for (const id of op.add) {
     if (!next.includes(id)) next.push(id);
@@ -139,6 +143,47 @@ export function updateHarnessSettings(op: Omit<HarnessCommandArgs, 'errors'>): H
   if (unchanged) return next;
   writeHarnessSettings(next);
   return next;
+}
+
+export interface HarnessConfigureResult {
+  harness: HarnessId;
+  result: OpencodeConfigResult;
+}
+
+/**
+ * Write the provider + model stub for each harness the user just enabled.
+ *
+ * `configharness <h>` is not a toggle: enabling a harness configures it with
+ * the bundled model catalog, so the harness is usable before the next
+ * `sync-models` run. Errors are per harness so the caller can exit 1 naming
+ * each one that could not be configured.
+ */
+export async function configureHarnesses(
+  harnesses: HarnessId[],
+  port: number,
+): Promise<HarnessConfigureResult[]> {
+  if (harnesses.length === 0) return [];
+
+  const needsModels = harnesses.some((harness) => harness !== 'opencode');
+  const modelsMap = needsModels ? await buildCanonicalModels() : {};
+  const writers: Record<HarnessId, () => OpencodeConfigResult> = {
+    opencode: () => syncModelsToOpencodeConfig({ port }),
+    pi: () => syncModelsToPiConfig(modelsMap, port),
+    omp: () => syncModelsToOmpConfig(modelsMap, port),
+    dsh: () => syncModelsToDshConfig(modelsMap, port),
+  };
+
+  const results: HarnessConfigureResult[] = [];
+  for (const harness of harnesses) {
+    const result = writers[harness]();
+    if (result.success) {
+      logger.info('%s configured at %s', harness, result.path ?? '(unknown)');
+    } else {
+      logger.warn('%s: %s', harness, result.error);
+    }
+    results.push({ harness, result });
+  }
+  return results;
 }
 
 /**
