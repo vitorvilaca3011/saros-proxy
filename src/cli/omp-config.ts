@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { toPiOmpModelArray } from './harness-models.js';
-import { asRecord, isEmptyRecord } from './config-shape.js';
+import { asRecord, isEmptyRecord, isNonEmptyString } from './config-shape.js';
 import { logger } from '../logger.js';
 import type { OpencodeConfigResult } from './opencode-config.js';
 
@@ -78,7 +78,7 @@ function buildProvider(
   return {
     ...freshStub,
     ...existing,
-    baseUrl: typeof existing.baseUrl === 'string'
+    baseUrl: isNonEmptyString(existing.baseUrl)
       ? existing.baseUrl
       : `http://127.0.0.1:${port}/zen/go/v1`,
     api: typeof existing.api === 'string' ? existing.api : 'openai-completions',
@@ -117,8 +117,17 @@ export function syncModelsToOmpConfig(
     }
     const { config, exists } = loaded;
 
-    const providers = asRecord(config.providers) ?? {};
-    const rawExisting = providers[SAROS_PROVIDER_KEY];
+    const rawProviders = config.providers;
+    const providers = asRecord(rawProviders);
+    if (rawProviders !== undefined && !providers) {
+      return {
+        success: false,
+        path: configPath,
+        error: `omp config at ${configPath} has a malformed "providers" section`,
+      };
+    }
+    const providerMap = providers ?? {};
+    const rawExisting = providerMap[SAROS_PROVIDER_KEY];
     const existing = asRecord(rawExisting);
     if (rawExisting !== undefined && !existing) {
       return {
@@ -127,7 +136,7 @@ export function syncModelsToOmpConfig(
         error: `omp provider ${SAROS_PROVIDER_KEY} in ${configPath} is malformed`,
       };
     }
-    if (existing && !isEmptyRecord(existing) && typeof existing.baseUrl !== 'string') {
+    if (existing && !isEmptyRecord(existing) && !isNonEmptyString(existing.baseUrl)) {
       return {
         success: false,
         path: configPath,
@@ -136,8 +145,8 @@ export function syncModelsToOmpConfig(
     }
 
     const isNew = !existing || isEmptyRecord(existing);
-    providers[SAROS_PROVIDER_KEY] = buildProvider(existing ?? {}, modelsMap, port);
-    config.providers = providers;
+    providerMap[SAROS_PROVIDER_KEY] = buildProvider(existing ?? {}, modelsMap, port);
+    config.providers = providerMap;
 
     if (!exists) {
       mkdirSync(dirname(configPath), { recursive: true });

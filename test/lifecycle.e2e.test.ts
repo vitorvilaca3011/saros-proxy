@@ -570,7 +570,16 @@ describe('daemon lifecycle e2e (real binary)', () => {
         readFileSync(join(c.stateDir, 'harnesses.json'), 'utf-8'),
       ) as { harnesses?: string[] };
       expect(harnessSettings.harnesses).toEqual(['pi']);
-      expect(existsSync(join(c.home, '.pi', 'agent', 'models.json'))).toBe(true);
+
+      const piPath = join(c.home, '.pi', 'agent', 'models.json');
+      expect(existsSync(piPath)).toBe(true);
+      const piConfig = JSON.parse(readFileSync(piPath, 'utf-8')) as {
+        providers?: Record<string, Record<string, unknown>>;
+      };
+      const saros = piConfig.providers?.['saros-proxy'];
+      expect(saros?.baseUrl).toBe(`http://127.0.0.1:${c.port}/zen/go/v1`);
+      expect(Array.isArray(saros?.models)).toBe(true);
+      expect((saros?.models as unknown[]).length).toBeGreaterThan(0);
     } finally {
       await cleanupCase(c);
     }

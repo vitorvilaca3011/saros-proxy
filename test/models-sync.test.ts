@@ -751,6 +751,33 @@ describe('addMissingModelsToOpencodeConfig', () => {
     expect(result.error).toContain('saros-proxy');
   });
 
+  it('rejects a malformed provider container instead of overwriting it', () => {
+    for (const value of ['x', null]) {
+      const configPath = writeConfig(tmpDir, { provider: value, keep: 1 });
+      const original = readFileSync(configPath, 'utf-8');
+
+      const result = addMissingModelsToOpencodeConfig(configPath, ['m1']);
+
+      expect(result.success).toBe(false);
+      expect(result.path).toBe(configPath);
+      expect(result.error).toContain('malformed "provider"');
+      expect(result.error).toContain(configPath);
+      expect(readFileSync(configPath, 'utf-8')).toBe(original);
+    }
+  });
+
+  it('rejects a top-level JSON array instead of reporting success', () => {
+    const configPath = writeConfig(tmpDir, {});
+    writeFileSync(configPath, '[]', 'utf-8');
+
+    const result = addMissingModelsToOpencodeConfig(configPath, ['m1']);
+
+    expect(result.success).toBe(false);
+    expect(result.path).toBe(configPath);
+    expect(result.error).toContain(configPath);
+    expect(readFileSync(configPath, 'utf-8')).toBe('[]');
+  });
+
   it('saros-proxy.models is null initializes to {} and adds new models', () => {
     const configPath = writeConfig(tmpDir, {
       provider: {

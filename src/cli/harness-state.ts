@@ -18,7 +18,7 @@ import {
   hasOpencodeEndpoint,
   stripJsoncComments,
 } from './opencode-config.js';
-import { asRecord } from './config-shape.js';
+import { asRecord, isNonEmptyString } from './config-shape.js';
 import type { HarnessId } from './harness-sync.js';
 
 export type HarnessConfigState = 'configured' | 'enabled, not configured' | 'missing config';
@@ -44,7 +44,7 @@ function isPiOmpConfigured(raw: string, parse: (text: string) => unknown): boole
   const config = asRecord(parse(raw));
   const providers = asRecord(config?.providers);
   const provider = asRecord(providers?.['saros-proxy']);
-  return typeof provider?.baseUrl === 'string';
+  return isNonEmptyString(provider?.baseUrl);
 }
 
 /** dsh keeps the provider inside the `llm-pi-ai` row of a top-level array. */
@@ -55,7 +55,7 @@ function isDshConfigured(raw: string): boolean {
   const config = asRecord(row?.config);
   const providers = asRecord(config?.providers);
   const provider = asRecord(providers?.['saros-proxy']);
-  return typeof provider?.baseUrl === 'string';
+  return isNonEmptyString(provider?.baseUrl);
 }
 
 /** opencode needs both the AI SDK package and the endpoint URL. */

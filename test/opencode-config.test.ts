@@ -233,6 +233,36 @@ describe('OpenCode Config Integration', () => {
       expect(result.error).toContain('invalid JSON');
     });
 
+    it('rejects a top-level array and leaves the file untouched', () => {
+      const configPath = join(tmpDir, 'opencode.json');
+      writeFileSync(configPath, '[]', 'utf-8');
+
+      const result = updateOpencodeConfig(3000, { configPath });
+
+      expect(result.success).toBe(false);
+      expect(result.path).toBe(configPath);
+      expect(result.error).toContain(configPath);
+      expect(result.error).toContain('must be a JSON object');
+      expect(readFileSync(configPath, 'utf-8')).toBe('[]');
+      expect(existsSync(`${configPath}.backup`)).toBe(false);
+    });
+
+    it('rejects a malformed provider container and leaves the file untouched', () => {
+      const configPath = join(tmpDir, 'opencode.json');
+      for (const value of ['x', null]) {
+        const original = JSON.stringify({ provider: value, keep: 1 });
+        writeFileSync(configPath, original, 'utf-8');
+
+        const result = updateOpencodeConfig(3000, { configPath });
+
+        expect(result.success).toBe(false);
+        expect(result.path).toBe(configPath);
+        expect(result.error).toContain('malformed "provider"');
+        expect(result.error).toContain(configPath);
+        expect(readFileSync(configPath, 'utf-8')).toBe(original);
+      }
+    });
+
     it('uses correct port in baseURL', () => {
       const configPath = join(tmpDir, 'opencode.json');
 

@@ -24,7 +24,7 @@ import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { toPiOmpModelArray, type PiOmpModel } from './harness-models.js';
-import { asRecord, isEmptyRecord } from './config-shape.js';
+import { asRecord, isEmptyRecord, isNonEmptyString } from './config-shape.js';
 import { logger } from '../logger.js';
 import type { OpencodeConfigResult } from './opencode-config.js';
 
@@ -146,12 +146,12 @@ function ensureProvider(
   const created = !provider || isEmptyRecord(provider);
   const target = provider ?? {};
   if (created) {
-    if (typeof target.baseUrl !== 'string') {
+    if (!isNonEmptyString(target.baseUrl)) {
       target.baseUrl = `http://127.0.0.1:${port}/zen/go/v1`;
     }
     if (typeof target.api !== 'string') target.api = DEFAULT_API;
     if (typeof target.apiKey !== 'string') target.apiKey = 'not-used';
-  } else if (typeof target.baseUrl !== 'string') {
+  } else if (!isNonEmptyString(target.baseUrl)) {
     throw new Error(`dsh provider ${SAROS_PROVIDER_KEY} in ${configPath} has no baseUrl`);
   }
   providerMap[SAROS_PROVIDER_KEY] = target;

@@ -16,3 +16,13 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
 export function isEmptyRecord(value: Record<string, unknown>): boolean {
   return Object.keys(value).length === 0;
 }
+
+/**
+ * True for a string with at least one non-whitespace character.
+ *
+ * A blank endpoint (`""`, `"   "`) cannot reach the proxy, so writers treat
+ * it as missing rather than as a user-configured value.
+ */
+export function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '';
+}

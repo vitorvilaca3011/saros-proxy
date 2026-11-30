@@ -209,6 +209,32 @@ describe('harness config install matrix', () => {
       expect(readFileSync(path, 'utf-8')).toBe(original);
     });
 
+    it('rejects a blank baseUrl instead of reporting success', () => {
+      const path = getDefaultPiConfigPath();
+      const original = JSON.stringify({ providers: { 'saros-proxy': { baseUrl: '' } } });
+      writeText(path, original);
+
+      const result = syncModelsToPiConfig(MODELS_MAP, 3000);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('has no baseUrl');
+      expect(result.error).toContain(path);
+      expect(readFileSync(path, 'utf-8')).toBe(original);
+    });
+
+    it('rejects malformed providers containers instead of overwriting them', () => {
+      const path = getDefaultPiConfigPath();
+      for (const value of ['user-value', null]) {
+        const original = JSON.stringify({ providers: value, keep: 1 });
+        writeText(path, original);
+
+        const result = syncModelsToPiConfig(MODELS_MAP, 3000);
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('malformed "providers"');
+        expect(result.error).toContain(path);
+        expect(readFileSync(path, 'utf-8')).toBe(original);
+      }
+    });
+
     it('is byte-identical on the second run', () => {
       syncModelsToPiConfig(MODELS_MAP, 3000);
       const first = readFileSync(getDefaultPiConfigPath(), 'utf-8');
@@ -294,6 +320,32 @@ describe('harness config install matrix', () => {
       expect(result.error).toContain('has no baseUrl');
       expect(result.error).toContain(path);
       expect(readFileSync(path, 'utf-8')).toBe(original);
+    });
+
+    it('rejects a blank baseUrl instead of reporting success', () => {
+      const path = getDefaultOmpConfigPath();
+      const original = stringifyYaml({ providers: { 'saros-proxy': { baseUrl: '' } } });
+      writeText(path, original);
+
+      const result = syncModelsToOmpConfig(MODELS_MAP, 3000);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('has no baseUrl');
+      expect(result.error).toContain(path);
+      expect(readFileSync(path, 'utf-8')).toBe(original);
+    });
+
+    it('rejects malformed providers containers instead of overwriting them', () => {
+      const path = getDefaultOmpConfigPath();
+      for (const value of ['user-value', null]) {
+        const original = stringifyYaml({ providers: value, keep: 1 });
+        writeText(path, original);
+
+        const result = syncModelsToOmpConfig(MODELS_MAP, 3000);
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('malformed "providers"');
+        expect(result.error).toContain(path);
+        expect(readFileSync(path, 'utf-8')).toBe(original);
+      }
     });
 
     it('is byte-identical on the second run', () => {
@@ -417,6 +469,20 @@ describe('harness config install matrix', () => {
       expect(readFileSync(path, 'utf-8')).toBe(original);
     });
 
+    it('rejects a blank baseUrl instead of reporting success', () => {
+      const path = getDefaultDshConfigPath();
+      const original = stringifyYaml([
+        { id: 'llm-pi-ai', config: { providers: { 'saros-proxy': { baseUrl: '' } } } },
+      ]);
+      writeText(path, original);
+
+      const result = syncModelsToDshConfig(MODELS_MAP, 3000);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('has no baseUrl');
+      expect(result.error).toContain(path);
+      expect(readFileSync(path, 'utf-8')).toBe(original);
+    });
+
     it('is byte-identical on the second run', () => {
       syncModelsToDshConfig(MODELS_MAP, 3000);
       const first = readFileSync(getDefaultDshConfigPath(), 'utf-8');
@@ -499,6 +565,49 @@ describe('harness config install matrix', () => {
       expect(result.error).toContain('has no npm or options.baseURL');
       expect(result.error).toContain(path);
       expect(readFileSync(path, 'utf-8')).toBe(original);
+    });
+
+    it('rejects blank npm/baseURL instead of reporting success', () => {
+      const path = getDefaultOpencodeConfigPath();
+      const cases = [
+        { provider: { 'saros-proxy': { npm: '', options: { baseURL: 'http://127.0.0.1:1/v1' } } } },
+        { provider: { 'saros-proxy': { npm: '@ai-sdk/openai-compatible', options: { baseURL: '' } } } },
+      ];
+      for (const value of cases) {
+        const original = JSON.stringify(value);
+        writeText(path, original);
+
+        const result = syncModelsToOpencodeConfig({ port: 3000 });
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('has no npm or options.baseURL');
+        expect(result.error).toContain(path);
+        expect(readFileSync(path, 'utf-8')).toBe(original);
+      }
+    });
+
+    it('rejects malformed provider containers instead of overwriting them', () => {
+      const path = getDefaultOpencodeConfigPath();
+      for (const value of ['x', null]) {
+        const original = JSON.stringify({ provider: value, keep: 1 });
+        writeText(path, original);
+
+        const result = syncModelsToOpencodeConfig({ port: 3000 });
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('malformed "provider"');
+        expect(result.error).toContain(path);
+        expect(readFileSync(path, 'utf-8')).toBe(original);
+      }
+    });
+
+    it('rejects a top-level JSON array instead of reporting success', () => {
+      const path = getDefaultOpencodeConfigPath();
+      writeText(path, '[]');
+
+      const result = syncModelsToOpencodeConfig({ port: 3000 });
+      expect(result.success).toBe(false);
+      expect(result.error).toContain(path);
+      expect(result.error).toContain('must be a JSON object');
+      expect(readFileSync(path, 'utf-8')).toBe('[]');
     });
 
     it('is byte-identical on the second run', () => {
@@ -604,9 +713,19 @@ describe('overview harness state', () => {
     }
   });
 
-  it('reports enabled, not configured for an empty or invalid provider', () => {
+  it('reports enabled, not configured for an empty, blank or invalid provider', () => {
     writeJson(getDefaultPiConfigPath(), { providers: { 'saros-proxy': {} } });
     expect(readHarnessConfigStatus('pi').state).toBe('enabled, not configured');
+
+    writeJson(getDefaultPiConfigPath(), { providers: { 'saros-proxy': { baseUrl: '' } } });
+    expect(readHarnessConfigStatus('pi').state).toBe('enabled, not configured');
+
+    writeJson(getDefaultOpencodeConfigPath(), {
+      provider: {
+        'saros-proxy': { npm: '@ai-sdk/openai-compatible', options: { baseURL: '' } },
+      },
+    });
+    expect(readHarnessConfigStatus('opencode').state).toBe('enabled, not configured');
 
     writeText(getDefaultPiConfigPath(), '{not json');
     expect(readHarnessConfigStatus('pi').state).toBe('enabled, not configured');
