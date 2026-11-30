@@ -871,7 +871,7 @@ Besides OpenCode, Saros can keep its provider + model config in sync for the `pi
 | oh-my-pi (`omp`) | `~/.omp/agent/models.yml` | YAML |
 | DeepSeek Harness (`dsh`) | `~/.dsh/profiles/web/cordis.patch.yml` | YAML (patch layer) |
 
-Sync is opt-in per harness, configured with the `configharness` command. The selection is stored in `~/.config/saros/harnesses.json`:
+Sync is opt-in per harness, configured with the `configharness` command. The selection is stored in the saros state directory next to `config.yaml` and `daemon.log` — `~/.config/saros/harnesses.json` on Linux/macOS, `%LOCALAPPDATA%\saros\harnesses.json` on Windows:
 
 ```bash
 # Enable + configure omp, pi, OpenCode and dsh (additive)
