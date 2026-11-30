@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Every saros state file lives in the OS-native state directory.** `harnesses.json`,
+  `probe-cache.json` and `models.json` now resolve through `getSarosDir()`
+  (`%LOCALAPPDATA%\saros` on Windows, `$XDG_CONFIG_HOME/saros` — `~/.config/saros`
+  by default — elsewhere), next to `config.yaml`, `daemon.log` and `daemon.pid`.
+  The daemon used to seed `models.json` under `%USERPROFILE%\.config\saros` on
+  Windows while the rest of the installation lived under `%LOCALAPPDATA%`.
+- **Upgrading keeps the harness selection.** If the new `harnesses.json` is
+  missing and the pre-fix `~/.config/saros/harnesses.json` exists at a different
+  path, it is copied once into the state directory with a warning naming both
+  paths. The legacy file is kept; the second boot does nothing.
+
 ## [1.4.1] - 2026-11-24
 
 ### Fixed

@@ -396,7 +396,7 @@ dsh regenerates `cordis.yml` at boot and keeps this patch file; the sync re-emit
 - Only `providers["saros-proxy"].models` is replaced; other providers and fields are preserved. Comments are **not**: OpenCode strips JSONC comments on rewrite, pi/omp drop them in the JSON/YAML round-trip, and dsh re-emits only the patch file's leading comments. A `<file>.backup` is written before the first change — dsh refreshes that backup on every sync instead.
 - Static model lists are deliberate: no harness can rediscover reasoning/context/output metadata for a custom provider, and dsh rewrites dynamic config at boot.
 - `configharness` creates missing files and providers. `sync-models` can also create them for pi/omp/dsh, but OpenCode needs an existing config; no path (including boot) writes only `models` into a provider that exists without a usable endpoint.
-- The selection lives in the saros state directory next to `config.yaml` (`~/.config/saros/harnesses.json` on Linux/macOS, `%LOCALAPPDATA%\saros\harnesses.json` on Windows); the bare `saros-proxy` overview prints the selection and each enabled harness's real state (`configured`, `enabled, not configured`, `missing config`).
+- The selection lives in the saros state directory next to `config.yaml`: `$XDG_CONFIG_HOME/saros/harnesses.json` on Linux/macOS (default `~/.config/saros/harnesses.json`), `%LOCALAPPDATA%\saros\harnesses.json` on Windows. On upgrade, a legacy `~/.config/saros/harnesses.json` at a different path is copied once into the new location with a warning naming both paths; the legacy file is kept. The bare `saros-proxy` overview prints the selection and each enabled harness's real state (`configured`, `enabled, not configured`, `missing config`).
 
 ### 2.7 Cleanup
 
