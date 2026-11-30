@@ -273,6 +273,15 @@ describe('key failure reporting', () => {
     expect(state.keys[0].lastError?.detail).toBe('invalid api key');
   });
 
+  it('falls back when a JSON string body is only whitespace', () => {
+    const state = makeState(1);
+    markKeyFailed(state, 'alpha', 'KeyFault', {
+      status: 401,
+      body: JSON.stringify('   '),
+    });
+    expect(state.keys[0].lastError?.detail).toBe('upstream error');
+  });
+
   it('caps the detail at 200 characters', () => {
     const state = makeState(1);
     markKeyFailed(state, 'alpha', 'KeyFault', {

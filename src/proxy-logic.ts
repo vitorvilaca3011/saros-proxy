@@ -676,7 +676,10 @@ function upstreamErrorDetail(body: string): string {
     // Plain-text upstream errors already are the human message; redact them.
     return redactSecrets(body.slice(0, 200));
   }
-  if (typeof parsed === 'string') return redactSecrets(parsed.trim().slice(0, 200));
+  if (typeof parsed === 'string') {
+    const text = parsed.trim();
+    return text ? redactSecrets(text.slice(0, 200)) : 'upstream error';
+  }
 
   const record = (parsed ?? {}) as Record<string, unknown>;
   const error = record.error;
