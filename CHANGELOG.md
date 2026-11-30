@@ -16,10 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A `204` (or `205`/`304`) from the upstream is passed through instead of
-  becoming a `502`.** The response builder tried to attach an empty-string body
-  to a null-body status, which the Fetch spec rejects; the thrown response was
-  caught as a network fault and retried.
+- **Null-body upstream statuses (`204`/`205`/`304`) are passed through instead
+  of becoming `502`/`503`.** The response builder attached an empty-string body
+  to a null-body status, which the Fetch spec rejects; on `dev` that surfaced
+  as a `503` after a single attempt (the success path had already completed the
+  request, so the retry selected no key). `304` never reached the success
+  handler at all because `response.ok` is false for it: it was classified as
+  `server`, penalising the key, and answered `502` with two keys or `503` with
+  one.
 - **The `keys[].detail` field of the 503/502 diagnosis carries only the
   provider's error message, not the raw upstream payload.** Extra fields in an
   upstream body (account data, request echoes) no longer reach another client;
