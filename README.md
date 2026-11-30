@@ -887,11 +887,11 @@ saros-proxy configharness
 # Accepted names: omp | ohmypi, pi, oc | opencode, dsh
 ```
 
-`configharness` is additive: each command adds the named harnesses to the current selection (running `configharness omp` then `configharness pi` enables both). On a fresh install the selection starts empty, so `configharness pi` enables only pi. Use `--remove <h>...` to disable specific harnesses or `--clear` to disable sync for every harness.
+`configharness` is additive: each command adds the named harnesses to the current selection (running `configharness omp` then `configharness pi` enables both). The stored selection starts empty, so `configharness pi` enables only pi. Use `--remove <h>...` to disable specific harnesses or `--clear` to disable sync for every harness.
 
 Behavior:
 
-- If `harnesses.json` does not exist, `sync-models` still syncs OpenCode (the legacy default); `configharness <h>` never adds it implicitly.
+- If `harnesses.json` does not exist, `sync-models` and the no-flag `configharness` listing still use OpenCode (the legacy default); `configharness <h>` never adds it implicitly.
 - An explicit empty selection (`{"harnesses":[]}`) disables sync entirely.
 - `configharness <h>` writes the harness config: it creates the file, its directories and the `saros-proxy` provider stub with the bundled model list, then prints `✓ <h> configured at <path>`. It exits 1 naming every harness it could not configure.
 - A provider that already exists but is empty is completed (pi/omp: `baseUrl`/`api`/`compat`; OpenCode: `npm` + `options.baseURL`; dsh: `baseUrl`/`api`/`apiKey`). A non-empty provider without an endpoint is rejected instead of receiving a model list it cannot serve.

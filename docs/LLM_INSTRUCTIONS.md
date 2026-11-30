@@ -307,10 +307,11 @@ Map the Phase 1 answer to the flags, and pass them in one call when more than on
 | None | — | skip this section entirely, do not run `configharness` |
 
 Only touch the harnesses the user named: `configharness` without flags shows the current selection, and running it with no
-flags must not be used to "reset" anything. On a fresh install the selection starts empty; `configharness pi` enables only
-pi (OpenCode is not added implicitly).
+flags must not be used to "reset" anything. The **stored** selection starts empty, so `configharness pi` enables only pi
+(OpenCode is not added implicitly). Without `harnesses.json`, `sync-models` and the no-flag listing still treat `opencode`
+as the legacy default.
 
-`saros-proxy start` runs the same sync as `sync-models` on boot, logging one line per harness (live catalog, bundled models as the offline fallback), so a daemon install only needs `configharness`. The sync and the boot path create the config file and provider for `pi`, `omp` and `dsh`; for OpenCode only `configharness oc` creates the file (the boot sync updates an existing one). Neither command writes only `models` into a provider that exists but has no endpoint: a non-empty provider without `baseUrl` (pi/omp/dsh) or without `npm` + `options.baseURL` (OpenCode) fails with exit 1, naming the harness and the config path. `saros-proxy setup` writes the OpenCode config path it is given — `opencode.jsonc` on new installs — and in non-interactive mode only updates a file that already exists.
+`saros-proxy start` runs the same sync as `sync-models` on boot, logging one line per harness (live catalog, bundled models as the offline fallback), so a daemon install only needs `configharness`. The sync and the boot path create the config file and provider for `pi`, `omp` and `dsh`; for OpenCode only `configharness oc` creates the file (the boot sync updates an existing one). Neither path writes only `models` into a provider that exists but has no usable endpoint: a non-empty provider without a non-blank `baseUrl` (pi/omp/dsh) or without non-blank `npm` + `options.baseURL` (OpenCode) is rejected. `sync-models` and `configharness` exit 1 naming the harness and the config path; the boot sync logs a warning and the daemon keeps running. `saros-proxy setup` writes the OpenCode config path it is given — `opencode.jsonc` on new installs — and in non-interactive mode only updates a file that already exists.
 
 #### OpenCode — `~/.config/opencode/opencode.jsonc` (or `.json`)
 
@@ -394,7 +395,7 @@ dsh regenerates `cordis.yml` at boot and keeps this patch file; the sync re-emit
 
 - Only `providers["saros-proxy"].models` is replaced; other providers and fields are preserved. Comments are **not**: OpenCode strips JSONC comments on rewrite, pi/omp drop them in the JSON/YAML round-trip, and dsh re-emits only the patch file's leading comments. A `<file>.backup` is written before the first change — dsh refreshes that backup on every sync instead.
 - Static model lists are deliberate: no harness can rediscover reasoning/context/output metadata for a custom provider, and dsh rewrites dynamic config at boot.
-- `configharness` creates missing files and providers. `sync-models` can also create them for pi/omp/dsh, but OpenCode needs an existing config; neither command writes only `models` into a provider that exists without an endpoint.
+- `configharness` creates missing files and providers. `sync-models` can also create them for pi/omp/dsh, but OpenCode needs an existing config; no path (including boot) writes only `models` into a provider that exists without a usable endpoint.
 - The selection lives in `~/.config/saros/harnesses.json`; the bare `saros-proxy` overview prints the selection and each enabled harness's real state (`configured`, `enabled, not configured`, `missing config`).
 
 ### 2.7 Cleanup
