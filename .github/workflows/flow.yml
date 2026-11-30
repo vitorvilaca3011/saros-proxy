@@ -1,0 +1,30 @@
+name: Flow guard
+
+# Lives outside ci.yml on purpose: ci.yml filters whole runs with paths-ignore,
+# and a workflow that never starts leaves its required check pending forever.
+# This guard must report on every PR into master, docs-only ones included.
+on:
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: Release flow guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Head branch must be dev, release/* or dependabot/*
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          # Dependabot security updates always target the default branch; when
+          # one of those PRs lands on master instead of dev, port it to dev by
+          # hand afterwards.
+          case "$HEAD_REF" in
+            dev|release/*|dependabot/*) exit 0 ;;
+          esac
+          echo "::error::PRs into master must come from dev or a release/* branch (got '${HEAD_REF}'); open it against dev instead."
+          exit 1

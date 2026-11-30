@@ -13,9 +13,9 @@ on:
       - '*.md'
       - 'docs/**'
       - 'LICENSE'
-      # The weekly models-refresh workflow opens a data-only PR. It is opened
-      # with GITHUB_TOKEN, so its checks cannot report reliably; the catalog is
-      # validated by the suite that runs on master after the merge.
+      # The weekly models-refresh workflow opens this file-only PR against dev.
+      # CI skips it as data-only; the catalog is validated by the full suite on
+      # the push run after the merge.
       - 'assets/models.json'
 
 permissions:
@@ -26,24 +26,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # master only ever receives a merge from dev or a release branch. This guard
-  # does not run on PRs into dev, so it never blocks feature work.
-  flow:
-    name: Release flow guard
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    if: github.event_name == 'pull_request' && github.base_ref == 'master'
-    steps:
-      - name: PR into master must come from dev or release/*
-        env:
-          HEAD_REF: ${{ github.head_ref }}
-        run: |
-          case "$HEAD_REF" in
-            dev|release/*) exit 0 ;;
-          esac
-          echo "::error::PRs into master must come from dev or a release/* branch (got '${HEAD_REF}'); open it against dev instead."
-          exit 1
-
   test:
     name: Test on Node.js ${{ matrix.node-version }}
     runs-on: ubuntu-latest

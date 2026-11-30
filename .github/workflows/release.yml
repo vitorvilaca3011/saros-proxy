@@ -26,8 +26,8 @@ jobs:
     steps:
       - name: Validate version format
         run: |
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Invalid version '${VERSION}': expected X.Y.Z, for example 0.11.0."
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid version '${VERSION}': expected X.Y.Z without leading zeros, for example 0.11.0."
             exit 1
           fi
 
@@ -35,6 +35,15 @@ jobs:
         with:
           ref: dev
           fetch-depth: 0
+
+      - name: Require package.json on dev to carry the release version
+        run: |
+          set -euo pipefail
+          pkg_version="$(node -p "require('./package.json').version")"
+          if [ "$pkg_version" != "$VERSION" ]; then
+            echo "::error::package.json on dev is ${pkg_version}; bump it to ${VERSION} before cutting the release."
+            exit 1
+          fi
 
       - name: Require the version to be unreleased
         # A taken tag means the version was already cut; the publish workflow
@@ -47,13 +56,42 @@ jobs:
             exit 1
           fi
 
+      - name: Require a free branch or an open release PR
+        id: release_branch
+        # Never move an existing release branch: the push below only runs when
+        # the branch does not exist yet.
+        run: |
+          set -euo pipefail
+          branch="release/${VERSION}"
+          if [ -z "$(git ls-remote --heads origin "refs/heads/${branch}")" ]; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          url="$(gh pr list --head "$branch" --state open --json url --jq '.[0].url // empty')"
+          if [ -n "$url" ]; then
+            echo "Release branch ${branch} already exists; its open PR is ${url}"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::error::release/${VERSION} already exists without an open PR; delete it or choose a new version."
+          exit 1
+
       - name: Create the release branch from dev
+        if: steps.release_branch.outputs.exists == 'false'
         run: git switch -c "release/${VERSION}"
 
       - name: Push the release branch
-        run: git push origin "HEAD:refs/heads/release/${VERSION}"
+        if: steps.release_branch.outputs.exists == 'false'
+        run: |
+          git push origin "HEAD:refs/heads/release/${VERSION}" || {
+            echo "::error::Could not push release/${VERSION}; check branch protection and whether the branch appeared concurrently."
+            exit 1
+          }
 
       - name: Open the release PR
+        if: steps.release_branch.outputs.exists == 'false'
+        # Opened with GITHUB_TOKEN, so this PR's CI run can start in
+        # "approval-required" until someone with write access approves it.
         # Quoted heredoc + placeholder keeps the body readable and interpolates
         # the version without risking shell expansion inside the text.
         run: |
