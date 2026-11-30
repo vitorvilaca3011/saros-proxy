@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **JSON-typed request bodies that are not valid JSON are rejected locally
+  with `400 {"error":"Invalid JSON body","requestId":...}`** before any key is
+  selected or usage probe runs. Bodies declared as another content type
+  (multipart audio uploads, octet-stream) keep being forwarded untouched.
+
+### Fixed
+
+- **A `204` (or `205`/`304`) from the upstream is passed through instead of
+  becoming a `502`.** The response builder tried to attach an empty-string body
+  to a null-body status, which the Fetch spec rejects; the thrown response was
+  caught as a network fault and retried.
+- **The `keys[].detail` field of the 503/502 diagnosis carries only the
+  provider's error message, not the raw upstream payload.** Extra fields in an
+  upstream body (account data, request echoes) no longer reach another client;
+  credential-shaped text is still redacted.
+
 ## [1.4.1] - 2026-11-24
 
 ### Fixed

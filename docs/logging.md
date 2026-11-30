@@ -42,9 +42,10 @@ record: icon, message, and only the public request fields as a gray tail.
 | `upstream.timeout` | warn | request timed out | requestId, keyLabel, kind, timeoutMs |
 | `upstream.network_error` | error | connection error | requestId, keyLabel, kind, err |
 | `key.state` | info/warn | a key leaving or re-entering rotation | requestId, keyLabel, provider, enabled, reason (`auth`/`quota`/`rate_limit`/`server`), status, consecutiveFailures/cooldownMs |
+| `request.invalid_json` | warn | a non-empty request body is not JSON; answered 400 locally | requestId, method, path, bodyLength |
 | `request.no_keys` | warn | no key could be selected | requestId, attempt, kind, modelId, retryAfterMs, unavailable[{label,reason,status}] |
 | `request.retries_exhausted` | error | every attempt failed | requestId, kind, err |
-| `request.complete` | info | **once per proxied request** (not `/health`, `/v1/models`, `/debug/recent`, 413 or a middleware 429) | requestId, at, method, path, model, provider, keyLabel, status, durationMs, stream, attempt |
+| `request.complete` | info | **once per proxied request** (not `/health`, `/v1/models`, `/debug/recent`, the local 400/413 rejections or a middleware 429) | requestId, at, method, path, model, provider, keyLabel, status, durationMs, stream, attempt |
 
 `request.complete` is the access log: success, upstream client error (4xx from the
 provider), 503 (no usable key) and 502 (retries exhausted) are mutually exclusive paths, so
