@@ -37,8 +37,8 @@ record: icon, message, and only the public request fields as a gray tail.
 | `boot` | info | every `serve` start | version, node, platform, configPath, port, host, keys[{label,provider}], bundledModels, logLevel |
 | — (`Loaded config from …`) | info | config load | path, or a warning when falling back to `./config.yaml` |
 | `key.selected` | debug | each attempt, before the upstream call | requestId, keyLabel, provider, attempt, pinned |
-| `upstream.response` | info | upstream 2xx | requestId, keyLabel, provider, status, durationMs, stream |
-| `upstream.error` | warn | upstream non-2xx | requestId, keyLabel, status, errorType, kind, durationMs, bodyPrefix (≤200 chars, redacted). The streaming branch carries status/kind/durationMs only — no body, no errorType |
+| `upstream.response` | info | upstream 2xx or 304 | requestId, keyLabel, provider, status, durationMs, stream |
+| `upstream.error` | warn | upstream error status (non-2xx except 304) | requestId, keyLabel, status, errorType, kind, durationMs, bodyPrefix (≤200 chars, redacted). The streaming branch carries status/kind/durationMs only — no body, no errorType |
 | `upstream.timeout` | warn | request timed out | requestId, keyLabel, kind, timeoutMs |
 | `upstream.network_error` | error | connection error | requestId, keyLabel, kind, err |
 | `key.state` | info/warn | a key leaving or re-entering rotation | requestId, keyLabel, provider, enabled, reason (`auth`/`quota`/`rate_limit`/`server`), status, consecutiveFailures/cooldownMs |
