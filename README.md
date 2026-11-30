@@ -1071,21 +1071,30 @@ test/
 
 ### Branch model
 
-`master` is the published branch: it only ever receives a merge of `dev` or a
-`release/*` branch, and the only thing that publishes is a `v*` tag on a commit
-that is already on `master`. A pull request into `master` from any other branch
-fails the **Release flow guard** job in CI.
+`dev` is the default branch and the one feature work merges into. `master` is the
+published branch: it only ever receives a merge of `dev` or a `release/*` branch,
+and the only thing that publishes is a `v*` tag on a commit that is already on
+`master`.
+
+Two layers enforce that: the **Release flow guard** job (its own workflow, so a
+docs-only pull request still reports it) fails any PR into `master` whose head is
+not `dev`, `release/*` or `dependabot/*`; and a repository ruleset requires a pull
+request on `master`, makes that guard a required check, and blocks force-pushes
+and deletion.
 
 1. Branch off `dev`, not `master`:
    `git checkout dev && git pull && git checkout -b feat/my-feature`
 2. Open the pull request against `dev` — CI runs the full suite there.
-3. When a version is cut, run the **Cut Release** workflow (Actions →
-   `workflow_dispatch`, input `X.Y.Z`). It creates `release/X.Y.Z` from `dev`
-   and opens the release PR into `master`.
+3. When a version is cut, bump `package.json` on `dev` through a PR, then run the
+   **Cut Release** workflow (Actions → `workflow_dispatch`, input `X.Y.Z`). It
+   refuses a version that disagrees with `package.json`, creates `release/X.Y.Z`
+   from `dev` and opens the release PR into `master`. The PR it opens may wait
+   for someone with write access to approve its CI run, because it is created
+   with the workflow token.
 4. Merging that PR is the release. Tag the merge commit
-   (`git tag vX.Y.Z && git push origin vX.Y.Z`): the tag publishes to npm and
-   creates the GitHub release, and the publish workflow refuses a tag whose
-   commit is not on `master`.
+   (`git tag vX.Y.Z && git push origin vX.Y.Z`): the tag publishes to npm and to
+   GitHub Packages, and the publish workflow refuses a tag whose commit is not on
+   `master`.
 
 ### Contributing
 
