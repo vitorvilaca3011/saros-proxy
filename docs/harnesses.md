@@ -1,0 +1,115 @@
+# Harness Integration
+
+OpenCode, pi, oh-my-pi (omp) and dsh: the config file each one uses, what `configharness` writes and what a sync replaces.
+
+Configure OpenCode to route API requests through the proxy. Edit your OpenCode config file at `~/.config/opencode/opencode.json` (global) or `opencode.json` in your project root:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "saros-proxy": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Saros",
+      "options": {
+        "baseURL": "http://127.0.0.1:3000/zen/go/v1",
+        "apiKey": "not-used"
+      },
+      "models": {
+        "glm-5": { "name": "GLM-5" },
+        "kimi-k2.5": { "name": "Kimi K2.5" },
+        "qwen3.7-plus": { "name": "Qwen 3.7 Plus" }
+      }
+    }
+  }
+}
+```
+
+**Key points:**
+- `baseURL` must end at `/v1` — OpenCode appends route paths internally
+- `apiKey` can be anything — the proxy handles real key selection
+- Model IDs must match what upstream expects (e.g., `glm-5`, not `opencode-go/glm-5`)
+- Restart OpenCode after editing the config
+
+**Alternative: Environment variable substitution**
+
+```jsonc
+{
+  "provider": {
+    "saros-proxy": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Saros",
+      "options": {
+        "baseURL": "{env:OPENCODE_PROXY_URL}",
+        "apiKey": "{env:OPENCODE_PROXY_KEY}"
+      }
+    }
+  }
+}
+```
+
+Then set: `export OPENCODE_PROXY_URL=http://127.0.0.1:3000/zen/go/v1`
+
+**Using the proxy in OpenCode:**
+
+Select the proxy provider in OpenCode's model picker, or set it as default:
+
+```jsonc
+{
+  "provider": { /* ... as above ... */ },
+  "model": "saros-proxy/glm-5"
+}
+```
+
+---
+
+## Multi-Harness Integration (pi, oh-my-pi & dsh)
+
+Besides OpenCode, Saros can keep its provider + model config in sync for the `pi`, `oh-my-pi` (`omp`), and DeepSeek Harness (`dsh`) harnesses. They use different config files:
+
+| Harness | Config file | Format |
+|---|---|---|
+| OpenCode | `~/.config/opencode/opencode.jsonc` (or `opencode.json`) | JSON/JSONC |
+| pi | `~/.pi/agent/models.json` | JSON |
+| oh-my-pi (`omp`) | `~/.omp/agent/models.yml` | YAML |
+| DeepSeek Harness (`dsh`) | `~/.dsh/profiles/web/cordis.patch.yml` | YAML (patch layer) |
+
+Sync is opt-in per harness, configured with the `configharness` command. The selection is stored in the saros state directory next to `config.yaml` and `daemon.log`: `$XDG_CONFIG_HOME/saros/harnesses.json` on Linux/macOS (default `~/.config/saros/harnesses.json`) and `%LOCALAPPDATA%\saros\harnesses.json` on Windows.
+
+On upgrade, if that file is missing and the pre-fix `~/.config/saros/harnesses.json` exists at a different path, Saros copies it once into the state directory and logs a warning naming both paths (the legacy file is kept). This prevents pi/omp/dsh from silently dropping out of the boot sync on Windows or when `XDG_CONFIG_HOME` points outside `~/.config`.
+
+Commands:
+
+```bash
+# Enable + configure omp, pi, OpenCode and dsh (additive)
+saros-proxy configharness omp pi oc dsh
+
+# Remove a harness, or disable sync entirely (no config is rewritten)
+saros-proxy configharness --remove pi
+saros-proxy configharness --clear
+
+# See the current selection
+saros-proxy configharness
+
+# Accepted names: omp | ohmypi, pi, oc | opencode, dsh
+```
+
+`configharness` is additive: each command adds the named harnesses to the current selection (running `configharness omp` then `configharness pi` enables both). The stored selection starts empty, so `configharness pi` enables only pi. Use `--remove <h>...` to disable specific harnesses or `--clear` to disable sync for every harness.
+
+Behavior:
+
+- If `harnesses.json` does not exist, `sync-models` and the no-flag `configharness` listing still use OpenCode (the legacy default); `configharness <h>` never adds it implicitly.
+- An explicit empty selection (`{"harnesses":[]}`) disables sync entirely.
+- `configharness <h>` writes the harness config: it creates the file, its directories and the `saros-proxy` provider stub with the bundled model list, then prints `✓ <h> configured at <path>`. It exits 1 naming every harness it could not configure.
+- A provider that already exists but is empty is completed (pi/omp: `baseUrl`/`api`/`compat`; OpenCode: `npm` + `options.baseURL`; dsh: `baseUrl`/`api`/`apiKey`). A non-empty provider without an endpoint is rejected instead of receiving a model list it cannot serve.
+- Only `providers["saros-proxy"].models` is replaced; all other providers, fields, and settings are preserved, and a `<file>.backup` is created before the first write.
+
+**dsh installs:** `configharness dsh` creates `~/.dsh/profiles/web/cordis.patch.yml` when it does not exist. If the file already exists, only the `llm-pi-ai` row and the `saros-proxy` provider inside it are created when absent; every other row, every other provider, and the leading comment header are preserved. `cordis.yml` is never touched — dsh regenerates it at boot.
+
+The bare `saros-proxy` overview reports the real state of each enabled harness by reading its file: `configured`, `enabled, not configured` (file present, provider missing/incomplete), or `missing config`.
+
+The model list written to each harness comes from the live provider catalogs (opencode-go) enriched with models.dev metadata, merged with any CommandCode-only models — falling back to the bundled `assets/models.json` when offline — so every harness stays current alongside OpenCode.
+
+> **Why a static model list?** The harnesses use a static `models` list on purpose. `pi` has no `/v1/models` discovery for custom providers, and `oh-my-pi`'s discovery cannot recover reasoning/context/output metadata for provider model IDs. `dsh` replaces only `providers["saros-proxy"].models` in its patch layer (`cordis.patch.yml`), which dsh rewrites at every boot — a static, explicitly-managed list is the only reliable source. Dynamic discovery would silently break thinking-level (`:max`/`:high`) role configs.
+
+---

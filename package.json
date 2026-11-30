@@ -11,7 +11,8 @@
     "dist",
     "assets/models.json",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "docs"
   ],
   "scripts": {
     "setup": "tsx src/cli/setup.ts",

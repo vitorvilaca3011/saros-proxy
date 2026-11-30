@@ -224,8 +224,8 @@ Passphrase sources, first match wins: `SAROS_PASSPHRASE`, then the OS store
 (`secret-tool` on Linux, `security` on macOS, DPAPI on Windows), then a hidden
 TTY prompt in foreground `serve` only. A config with `enc:v1:` keys and no
 source exits `1` with a message naming all three; a wrong passphrase also exits
-`1` and never prints the key. For systemd use `systemd-creds` (see README
-"API Key Encryption"). The legacy `enc:scrypt:…` + `OPENCODE_GO_ENCRYPTION_KEY`
+`1` and never prints the key. For systemd use `systemd-creds` (see
+`docs/configuration.md`, "API Key Encryption"). The legacy `enc:scrypt:…` + `OPENCODE_GO_ENCRYPTION_KEY`
 path still decrypts with a warning.
 
 If encryption was NOT chosen:
@@ -485,7 +485,7 @@ Runs as non-root `appuser`
 - API key masking in logs; envelopes and passphrase fields redacted
 - `enc:v1` envelopes at rest: scrypt (N=2^15) + AES-256-GCM, AAD-bound to the key label
 - Passphrase from `SAROS_PASSPHRASE`, the OS store (`secret-tool`/`security`/DPAPI) or a foreground TTY prompt
-- Honest limit: none of these stop malware running as the same user; they protect the file, backups and synced dotfiles (README "Threat model")
+- Honest limit: none of these stop malware running as the same user; they protect the file, backups and synced dotfiles (`docs/security.md`, "Threat model for API keys at rest")
 - CORS origin validation
 - Rate limiting: 100 req/min per IP (hardcoded)
 - Non-root Docker container
