@@ -2,13 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, dev]
     paths-ignore:
       - '*.md'
       - 'docs/**'
       - 'LICENSE'
   pull_request:
-    branches: [master]
+    branches: [master, dev]
     paths-ignore:
       - '*.md'
       - 'docs/**'
@@ -26,6 +26,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # master only ever receives a merge from dev or a release branch. This guard
+  # does not run on PRs into dev, so it never blocks feature work.
+  flow:
+    name: Release flow guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request' && github.base_ref == 'master'
+    steps:
+      - name: PR into master must come from dev or release/*
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          case "$HEAD_REF" in
+            dev|release/*) exit 0 ;;
+          esac
+          echo "::error::PRs into master must come from dev or a release/* branch (got '${HEAD_REF}'); open it against dev instead."
+          exit 1
+
   test:
     name: Test on Node.js ${{ matrix.node-version }}
     runs-on: ubuntu-latest

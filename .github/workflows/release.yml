@@ -1,0 +1,74 @@
+name: Cut Release
+
+# Release cutting is a manual, repeatable procedure: it opens the release PR so
+# nobody has to remember the branch name, base or title. The tag (the only
+# thing that publishes) is created by a human after the merge.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version as X.Y.Z, without the leading v'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  cut-release:
+    name: Open release PR into master
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Validate version format
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version '${VERSION}': expected X.Y.Z, for example 0.11.0."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+          fetch-depth: 0
+
+      - name: Require the version to be unreleased
+        # A taken tag means the version was already cut; the publish workflow
+        # would also refuse to republish it.
+        run: |
+          set -euo pipefail
+          existing="$(git ls-remote --tags origin "refs/tags/v${VERSION}")"
+          if [ -n "$existing" ]; then
+            echo "::error::Tag v${VERSION} already exists; choose a new version."
+            exit 1
+          fi
+
+      - name: Create the release branch from dev
+        run: git switch -c "release/${VERSION}"
+
+      - name: Push the release branch
+        run: git push origin "HEAD:refs/heads/release/${VERSION}"
+
+      - name: Open the release PR
+        # Quoted heredoc + placeholder keeps the body readable and interpolates
+        # the version without risking shell expansion inside the text.
+        run: |
+          body="$(cat <<'BODY'
+          Cuts release __VERSION__.
+
+          Merging this PR is the release: it puts version __VERSION__ on master.
+          This workflow creates neither a tag nor a publish. Publishing happens
+          afterwards, when a human creates tag v__VERSION__ on the merge commit:
+          that tag runs the publish workflow.
+          BODY
+          )"
+          body="${body//__VERSION__/$VERSION}"
+          gh pr create \
+            --base master \
+            --head "release/${VERSION}" \
+            --title "chore(release): ${VERSION}" \
+            --body "$body"
