@@ -27,5 +27,5 @@ jobs:
           case "$HEAD_REF" in
             dev|release/*|dependabot/*) exit 0 ;;
           esac
-          echo "::error::PRs into master must come from dev or a release/* branch (got '${HEAD_REF}'); open it against dev instead."
+          echo "::error::PRs into master must come from dev, a release/* branch or a dependabot/* branch (got '${HEAD_REF}'); open it against dev instead."
           exit 1
