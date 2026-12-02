@@ -368,3 +368,22 @@ describe('token-usage', () => {
     }
   });
 });
+
+describe('persist destination (#172)', () => {
+  it('persists to the config dir captured when the debounce was scheduled', async () => {
+    vi.useFakeTimers();
+    const otherDir = mkdtempSync(`${tmpdir()}${sep}token-usage-other-`);
+    try {
+      recordKeyTokens('acct', usage(10, 3));
+      const scheduledPath = join(tmpDir, 'saros', 'token-usage.json');
+      process.env.XDG_CONFIG_HOME = otherDir;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(existsSync(scheduledPath)).toBe(true);
+      expect(existsSync(join(otherDir, 'saros', 'token-usage.json'))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      process.env.XDG_CONFIG_HOME = tmpDir;
+      rmSync(otherDir, { recursive: true, force: true });
+    }
+  });
+});
