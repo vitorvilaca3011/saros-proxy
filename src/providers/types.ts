@@ -117,11 +117,12 @@ export interface KeyProvider {
   fetchCatalog?(timeoutMs?: number): Promise<Array<Record<string, unknown>> | null>;
 
   /**
-   * Structural model-id affinity check. Consulted BEFORE dispatching so a
-   * request naming a commandcode-only model (e.g. 'claude-*') is not sent
-   * with an opencode-go key (and vice versa).
+   * Model-id affinity check for one endpoint (default: chat/completions).
+   * Consulted BEFORE dispatching so a request naming a commandcode-only model
+   * (e.g. a vendor-prefixed id) is not sent with an opencode-go key, and a
+   * model served on another endpoint only is not sent where it fails.
    */
-  modelAffinity(modelId: string): ModelAffinity;
+  modelAffinity(modelId: string, endpoint?: ModelEndpoint): ModelAffinity;
 
   /**
    * Affinity by bare model name (without vendor prefix), e.g. 'ds-v4-flash'
@@ -130,7 +131,7 @@ export interface KeyProvider {
    * others return the same verdict as modelAffinity(id).
    * Enables cross-provider aliasing so shared models rotate across all keys.
    */
-  modelAffinityByName?(bareName: string): ModelAffinity;
+  modelAffinityByName?(bareName: string, endpoint?: ModelEndpoint): ModelAffinity;
 
   /**
    * Map a bare model name to this provider's native catalog id
@@ -139,6 +140,18 @@ export interface KeyProvider {
    * providers with 1:1 naming may return the input unchanged.
    */
   resolveNativeId?(bareName: string): string | null;
+}
+
+/** Completion endpoints a provider catalog can advertise for a model. */
+export const MODEL_ENDPOINTS = ['/chat/completions', '/messages', '/responses'] as const;
+export type ModelEndpoint = (typeof MODEL_ENDPOINTS)[number];
+
+/** Completion endpoint of a request path; undefined for any other route. */
+export function modelEndpointOf(path: string): ModelEndpoint | undefined {
+  const route = path.replace(/^.*?\/v1(?=\/)/, '');
+  return MODEL_ENDPOINTS.find(
+    (endpoint) => route === endpoint || route.startsWith(`${endpoint}/`),
+  );
 }
 
 /**

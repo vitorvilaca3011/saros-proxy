@@ -77,10 +77,15 @@ describe('commandcode model catalog & affinity', { shuffle: false }, () => {
     null, // non-object entry -> skipped by the filter
   ];
 
-  it('modelAffinity is structural: vendor-prefixed and claude ids claim commandcode', () => {
+  it('cold modelAffinity is structural: vendor ids match, claude ids only on /messages (#173)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
     expect(commandcodeProvider.modelAffinity('deepseek/deepseek-v4-flash')).toBe('yes');
-    expect(commandcodeProvider.modelAffinity('claude-opus-5')).toBe('yes');
     expect(commandcodeProvider.modelAffinity('glm-5')).toBe('maybe');
+    expect(commandcodeProvider.modelAffinity('claude-opus-5')).toBe('no');
+    expect(commandcodeProvider.modelAffinity('claude-opus-5', '/chat/completions')).toBe('no');
+    expect(commandcodeProvider.modelAffinity('claude-opus-5', '/responses')).toBe('no');
+    expect(commandcodeProvider.modelAffinity('claude-opus-5', '/messages')).toBe('yes');
+    await new Promise((resolve) => setTimeout(resolve, 10));
   });
 
   it('modelAffinityByName stays non-committal while the catalog is not loaded', async () => {
@@ -123,6 +128,44 @@ describe('commandcode model catalog & affinity', { shuffle: false }, () => {
     // A trailing-slash id indexes only the full id: affinity yes, no native mapping.
     expect(commandcodeProvider.modelAffinityByName('trailing/')).toBe('yes');
     expect(commandcodeProvider.resolveNativeId('trailing/')).toBeNull();
+  });
+
+  it('entries without supported_endpoints: only claude is restricted, to /messages (#173)', () => {
+    expect(commandcodeProvider.modelAffinityByName('claude-opus-5', '/messages')).toBe('yes');
+    expect(commandcodeProvider.modelAffinityByName('glm-5', '/messages')).toBe('yes');
+    expect(commandcodeProvider.modelAffinity('claude-opus-5')).toBe('no');
+    expect(commandcodeProvider.modelAffinity('claude-opus-5', '/messages')).toBe('yes');
+  });
+
+  it('decides by the endpoints the catalog advertises, not by the id prefix (#173)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ data: [
+        { id: 'claude-haiku-5-5', supported_endpoints: ['/messages'] },
+        { id: 'claude-chatty', supported_endpoints: ['/chat/completions'] },
+        { id: 'vendor/claude-impostor', supported_endpoints: ['/messages'] },
+        { id: 'zai-org/GLM-5.3', supported_endpoints: ['/chat/completions', '/responses'] },
+        { id: 'other/claude-impostor', supported_endpoints: ['/chat/completions'] },
+      ] }), { status: 200 })),
+    );
+    const models = await commandcodeProvider.fetchCatalog();
+    expect(models?.map((m) => m.id)).toEqual([
+      'claude-chatty', 'zai-org/GLM-5.3', 'other/claude-impostor',
+    ]);
+
+    expect(commandcodeProvider.modelAffinity('claude-haiku-5-5')).toBe('no');
+    expect(commandcodeProvider.modelAffinity('claude-haiku-5-5', '/messages')).toBe('yes');
+    expect(commandcodeProvider.modelAffinity('claude-chatty')).toBe('yes');
+    expect(commandcodeProvider.modelAffinity('claude-chatty', '/messages')).toBe('no');
+    expect(commandcodeProvider.modelAffinity('claude-unlisted')).toBe('no');
+    expect(commandcodeProvider.modelAffinity('vendor/claude-impostor')).toBe('no');
+    expect(commandcodeProvider.modelAffinity('vendor/claude-impostor', '/messages')).toBe('yes');
+    // A vendor id the catalog does not list keeps the structural claim.
+    expect(commandcodeProvider.modelAffinity('vendor/brand-new')).toBe('yes');
+    expect(commandcodeProvider.modelAffinityByName('glm-5.3', '/responses')).toBe('yes');
+    expect(commandcodeProvider.modelAffinityByName('glm-5.3', '/messages')).toBe('no');
+    // Two vendors, one bare name: the native id is the chat-capable entry.
+    expect(commandcodeProvider.resolveNativeId('claude-impostor')).toBe('other/claude-impostor');
   });
 
   it('fetchCatalog returns null on non-2xx', async () => {

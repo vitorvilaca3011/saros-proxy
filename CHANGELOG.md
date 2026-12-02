@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`claude-*` chat requests are no longer routed to CommandCode** (#173). Provider
+  affinity now depends on the endpoint being called: CommandCode's catalog decides
+  through `supported_endpoints`, so a model it lists on `/messages` only is kept off
+  its keys for chat/completions and `/responses` whenever another provider can take
+  the request, and is now claimed for `/messages`. Before the catalog loads,
+  `claude-*` is claimed for `/messages` only.
+- **Token usage is written to the config dir active when it was recorded** (#172). The
+  debounced write resolved its path when the timer fired.
+- **`update` only follows real pnpm 12 aliases** (#151). Any symlink under
+  `pnpm root -g` used to qualify, including a stale backup of the alias. A failing
+  or empty `pnpm store path` is now reported instead of surfacing only as
+  "not a global npm, pnpm or yarn package".
+
 ## [1.5.0] - 2026-11-30
 
 ### Added

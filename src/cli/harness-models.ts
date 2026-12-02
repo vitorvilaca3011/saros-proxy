@@ -26,7 +26,7 @@ import type { KeyProvider, ProviderId } from '../providers/index.js';
 
 /**
  * Suffix for provider-specific model ids in synced harness configs.
- * Commandcode-only models (claude-*, vendor/model) are exposed to harnesses
+ * Commandcode-only models (vendor/model) are exposed to harnesses
  * as `<id>@commandcode`; the proxy strips the suffix on the way upstream.
  */
 export const PROVIDER_MODEL_SUFFIX = '@';
@@ -254,7 +254,7 @@ function providerCatalogToCanonical(
  * opencode-go), the existing entry gains the new provider as an alias:
  * requests naming either id rotate across all serving keys.
  *
- * Provider-only models (claude-*, unique vendor ids) are added as
+ * Provider-only models (unique vendor ids) are added as
  * `<id>@<providerId>` suffixed entries.
  *
  * Two ids in the SAME catalog that normalize to one bare name are ambiguous:
