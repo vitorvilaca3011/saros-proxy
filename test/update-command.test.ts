@@ -733,6 +733,51 @@ describe('detectGlobalInstall', () => {
     ).toBeNull();
   });
 
+  it('ignores a renamed alias backup beside a dangling pnpm 12 alias (#151)', () => {
+    const pnpm = makePnpm12Install();
+    symlinkSync(pnpm.projectDir, `${pnpm.alias}.bak`, symlinkType());
+    rmSync(pnpm.alias);
+    symlinkSync(join(pnpm.pnpmRoot, 'gone'), pnpm.alias, symlinkType());
+
+    expect(
+      detectGlobalInstall(
+        pnpm.packageRoot,
+        discoveryExec({
+          npm: '/usr/lib/node_modules',
+          pnpm: pnpm.pnpmRoot,
+          pnpmStore: pnpm.storeRoot,
+          yarn: null,
+        }),
+        'linux',
+      ),
+    ).toBeNull();
+  });
+
+  it.each([
+    { name: 'fails', pnpmStore: null, reason: 'pnpm store path failed' },
+    { name: 'answers nothing', pnpmStore: '', reason: 'it printed no path' },
+  ])('reports why the pnpm 12 install was refused when the store probe $name (#151)', async ({
+    pnpmStore,
+    reason,
+  }) => {
+    const pnpm = makePnpm12Install();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { deps } = makeDeps({
+      packageRoot: pnpm.packageRoot,
+      pnpmRoot: pnpm.pnpmRoot,
+      pnpmStore,
+      yarnGlobalDir: null,
+    });
+
+    const code = await runUpdateCommand([], deps);
+
+    expect(code).not.toBe(0);
+    const output = warn.mock.calls.flat().join('\n');
+    expect(output).toContain('pnpm store path');
+    expect(output).toContain(reason);
+    warn.mockRestore();
+  });
+
   it('refuses the pnpm 12 layout when the store path cannot be read', () => {
     const pnpm = makePnpm12Install();
 
