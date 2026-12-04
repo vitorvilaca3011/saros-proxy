@@ -77,8 +77,8 @@ const { bundledCatalogFixture, loadModelsCatalog } = vi.hoisted(() => {
       modalities: { input: ['text'], output: ['text'] },
       reasoning_options: [{ type: 'effort', values: ['high', 'max'] }],
     },
-    'claude-haiku-5-5': {
-      id: 'claude-haiku-5-5',
+    'anthropic/claude-haiku-5-5': {
+      id: 'anthropic/claude-haiku-5-5',
       name: 'Bundled Haiku',
       tool_call: true,
       reasoning: true,
@@ -1270,7 +1270,7 @@ describe('buildCanonicalModels — provider catalogs', () => {
     vi.spyOn(commandcodeProvider, 'fetchCatalog').mockResolvedValue([
       { id: 'deepseek/deepseek-v4-flash', name: 'DeepSeek V4 Flash', context_length: 1000000, owned_by: 'deepseek' },
       { id: 'glm-5', name: 'GLM 5' },
-      { id: 'claude-opus-5', name: 'Claude Opus 5', context_length: 200000, owned_by: 'anthropic' },
+      { id: 'anthropic/claude-opus-5', name: 'Claude Opus 5', context_length: 200000, owned_by: 'anthropic' },
       { id: 'vendor/mystery-1' }, // no name -> id becomes the display name
       { id: 'vendor/nameless-with-context', context_length: 300000 },
       {}, // missing id -> skipped
@@ -1298,7 +1298,7 @@ describe('buildCanonicalModels — provider catalogs', () => {
     expect(((result['glm-5'] as Record<string, unknown>).aliases as string[])).toContain('glm-5');
 
     // Provider-only models surface as @commandcode suffixed entries.
-    const ccModel = result['claude-opus-5@commandcode'] as Record<string, unknown>;
+    const ccModel = result['anthropic/claude-opus-5@commandcode'] as Record<string, unknown>;
     expect(ccModel).toBeDefined();
     expect(ccModel.name).toBe('Claude Opus 5 (1)');
     expect((ccModel.limit as Record<string, unknown>).context).toBe(200000);
@@ -1501,16 +1501,16 @@ describe('buildCanonicalModels — provider catalogs', () => {
     mockedFetchModelsDevMetadata.mockResolvedValue(null);
     mockedBuildMinimalStub.mockImplementation((id: string) => ({ id, name: id }));
     vi.spyOn(commandcodeProvider, 'fetchCatalog').mockResolvedValue([
-      { id: 'claude-opus-5', owned_by: 'anthropic' }, // models.dev entry exists
+      { id: 'anthropic/claude-opus-5', owned_by: 'anthropic' }, // models.dev entry exists
       { id: 'deepseek/deepseek-v4-pro', owned_by: 'deepseek' }, // bundle, bare-name match
-      { id: 'claude-haiku-5-5' }, // bundle, exact id
+      { id: 'anthropic/claude-haiku-5-5' }, // bundle, exact id
       { id: 'vendor/mystery-1' }, // no metadata anywhere
     ]);
     mockedFetchModelsDevProvider.mockImplementation(async (providerId: string) =>
       providerId === 'commandcode'
         ? {
-            'claude-opus-5': {
-              id: 'claude-opus-5',
+            'anthropic/claude-opus-5': {
+              id: 'anthropic/claude-opus-5',
               name: 'Claude Opus 5 (dev)',
               tool_call: true,
               reasoning: true,
@@ -1535,9 +1535,9 @@ describe('buildCanonicalModels — provider catalogs', () => {
     expect(mockedFetchModelsDevProvider).toHaveBeenCalledWith('commandcode');
 
     // models.dev wins, is whitelisted, keeps the suffixed id and owned_by.
-    const enriched = result['claude-opus-5@commandcode'] as Record<string, unknown>;
+    const enriched = result['anthropic/claude-opus-5@commandcode'] as Record<string, unknown>;
     expect(enriched).toMatchObject({
-      id: 'claude-opus-5@commandcode',
+      id: 'anthropic/claude-opus-5@commandcode',
       name: 'Claude Opus 5 (dev) (1)',
       tool_call: true,
       reasoning: true,
@@ -1555,7 +1555,7 @@ describe('buildCanonicalModels — provider catalogs', () => {
     expect(bundled.name).toBe('Bundled DeepSeek (1)');
     expect((bundled.limit as Record<string, unknown>).context).toBe(777000);
 
-    const bundledExact = result['claude-haiku-5-5@commandcode'] as Record<string, unknown>;
+    const bundledExact = result['anthropic/claude-haiku-5-5@commandcode'] as Record<string, unknown>;
     expect(bundledExact.name).toBe('Bundled Haiku (1)');
     expect((bundledExact.limit as Record<string, unknown>).context).toBe(999000);
 

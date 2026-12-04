@@ -43,7 +43,7 @@ import { getModelsList } from './models-fetcher.js';
 import { maybeRefreshUsage } from './usage-client.js';
 import { recordModelRequest } from './model-stats.js';
 import { recordKeyTokens } from './token-usage.js';
-import { getProvider } from './providers/index.js';
+import { getProvider, modelEndpointOf } from './providers/index.js';
 import type { KeyProvider, ProviderId } from './providers/index.js';
 import {
   createRecentRequestBuffer,
@@ -704,7 +704,7 @@ async function executeSingleAttempt(attempt: number, ctx: RetryContext): Promise
 
 function pickKey(ctx: RetryContext, attempt: number): KeySnapshot | null {
   return attempt === 0
-        ? selectKeyForRequest(ctx.state, ctx.requestId, ctx.modelId)
+        ? selectKeyForRequest(ctx.state, ctx.requestId, ctx.modelId, ctx.path)
     : failoverRequest(ctx.state, ctx.requestId);
 }
 
@@ -1413,15 +1413,16 @@ export function createProxyApp(config: ProxyConfig): Hono {
   // shared models (deepseek-v4-flash etc.) rotate across ALL serving keys
   // cross-provider. No-op for single-provider pools and when no provider
   // claims the model.
-  state.affinityResolver = (providerId, modelId) => {
+  state.affinityResolver = (providerId, modelId, path) => {
     const provider = getProvider(providerId as ProviderId);
     if (!provider) return 'maybe';
-    const direct = provider.modelAffinity(modelId);
+    const endpoint = path === undefined ? undefined : modelEndpointOf(path);
+    const direct = provider.modelAffinity(modelId, endpoint);
     if (direct !== 'maybe') return direct;
     // Bare-name cross-check: 'deepseek-v4-flash' may be commandcode's
     // 'deepseek/deepseek-v4-flash'.
     const bare = (modelId.split('/').pop() ?? modelId).toLowerCase();
-    return provider.modelAffinityByName?.(bare) ?? 'maybe';
+    return provider.modelAffinityByName?.(bare, endpoint) ?? 'maybe';
   };
 
   const app = new Hono();
