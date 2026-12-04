@@ -13,7 +13,8 @@
  * also gated behind the CLI-identity headers.
  */
 import { MIN_KEY_LENGTH } from '../constants.js';
-import type { KeyProvider, KeyUsage, PrefixMatch, SmokeResult } from './types.js';
+import { MODEL_ENDPOINTS } from './types.js';
+import type { KeyProvider, KeyUsage, ModelEndpoint, PrefixMatch, SmokeResult } from './types.js';
 
 export const COMMANDCODE_BASE_URL = 'https://api.commandcode.ai';
 export const COMMANDCODE_BILLING_PATH = '/alpha/billing/subscriptions';
@@ -210,27 +211,56 @@ export function parseCommandcodeUsage(body: string): KeyUsage | null {
 
 export const COMMANDCODE_PROVIDER_MODELS_PATH = '/provider/v1/models';
 
-/** Bare-name index of the live catalog (last path segment of vendor ids). */
-let catalogCache: { bareNames: Set<string>; nativeByBare: Map<string, string> } | null = null;
+const DEFAULT_ENDPOINT: ModelEndpoint = '/chat/completions';
+const CLAUDE_ID = /^claude/i;
+
+interface CatalogIndex {
+  /** Full id and last path segment (lowercase) → endpoints that serve it. */
+  endpointsByName: Map<string, Set<unknown>>;
+  nativeByBare: Map<string, string>;
+}
+
+/** Index of the live catalog (bare name = last path segment of vendor ids). */
+let catalogCache: CatalogIndex | null = null;
 /** Ensures the background warm-up fires at most once per process. */
 let warmupStarted = false;
 
+/** Warm the cache in the background (once per process). */
+function warmCatalog(): void {
+  if (warmupStarted) return;
+  warmupStarted = true;
+  void commandcodeProvider.fetchCatalog?.();
+}
+
+/**
+ * Endpoints a catalog entry is served on. The advertised list decides; without
+ * one, claude-* is assumed to be /messages only (verified live:
+ * chat/completions → unsupported_model) and anything else unrestricted.
+ */
+function entryEndpoints(id: string, entry: Record<string, unknown>): readonly unknown[] {
+  if (Array.isArray(entry.supported_endpoints)) return entry.supported_endpoints;
+  return CLAUDE_ID.test(id) ? ['/messages'] : MODEL_ENDPOINTS;
+}
+
+function servesChat(entry: Record<string, unknown>): boolean {
+  return entryEndpoints(String(entry.id), entry).includes(DEFAULT_ENDPOINT);
+}
+
 function indexCatalog(models: Array<Record<string, unknown>>): void {
-  const bareNames = new Set<string>();
+  const endpointsByName = new Map<string, Set<unknown>>();
   const nativeByBare = new Map<string, string>();
   for (const entry of models) {
     const id = typeof entry.id === 'string' ? entry.id : '';
     if (!id) continue;
-    bareNames.add(id.toLowerCase());
-    const lastSegment = id.split('/').pop() ?? id;
-    if (lastSegment) {
-      bareNames.add(lastSegment.toLowerCase());
-      if (!nativeByBare.has(lastSegment.toLowerCase())) {
-        nativeByBare.set(lastSegment.toLowerCase(), id);
-      }
+    const bare = (id.split('/').pop() ?? id).toLowerCase();
+    if (bare && !nativeByBare.has(bare)) nativeByBare.set(bare, id);
+    for (const name of new Set([id.toLowerCase(), bare])) {
+      if (!name) continue;
+      const known = endpointsByName.get(name) ?? [];
+      endpointsByName.set(name, new Set([...known, ...entryEndpoints(id, entry)]));
     }
   }
-  catalogCache = { bareNames, nativeByBare };
+  catalogCache = { endpointsByName, nativeByBare };
 }
 
 export const commandcodeProvider: KeyProvider = {
@@ -324,17 +354,16 @@ export const commandcodeProvider: KeyProvider = {
       if (!res.ok) return null;
       const body = (await res.json()) as { data?: unknown };
       if (!Array.isArray(body.data)) return null;
-      const models = (body.data.filter(
+      const entries = body.data.filter(
         (m): m is Record<string, unknown> =>
           typeof m === 'object' && m !== null && typeof (m as Record<string, unknown>).id === 'string',
-      )).filter((m) => {
-        // claude-* is served via the Anthropic Messages endpoint only
-        // (verified live: chat/completions → unsupported_model). saros relays
-        // chat/completions shapes, so these models are unusable through it.
-        const id = typeof m.id === 'string' ? m.id : '';
-        return !/^claude/i.test(id);
-      });
-      indexCatalog(models);
+      );
+      const models = entries.filter(servesChat);
+      const otherEndpoints = entries.filter((m) => !servesChat(m));
+      // Harnesses talk chat/completions, so only chat models are published.
+      // The index keeps the rest for /messages routing; chat entries come
+      // first so they win the native id of a shared bare name.
+      indexCatalog([...models, ...otherEndpoints]);
       return models;
     } catch {
       return null;
@@ -344,14 +373,26 @@ export const commandcodeProvider: KeyProvider = {
   },
 
   /**
-   * Vendor-prefixed ids ('vendor/model') and Claude models are
-   * commandcode-specific naming (opencode-go uses bare ids like 'glm-5').
-   * Everything else is 'maybe' — catalogs overlap.
+   * Vendor-prefixed ids ('vendor/model') are commandcode-specific naming
+   * (opencode-go uses bare ids like 'glm-5'), unless the catalog says the model
+   * is not served on `endpoint`. claude-* ids follow the catalog too; before it
+   * loads they are claimed on /messages only. Everything else is 'maybe' —
+   * catalogs overlap.
    */
-  modelAffinity(modelId: string): 'yes' | 'no' | 'maybe' {
-    if (modelId.includes('/')) return 'yes';
-    if (/^claude/i.test(modelId)) return 'yes';
-    return 'maybe';
+  modelAffinity(
+    modelId: string,
+    endpoint: ModelEndpoint = DEFAULT_ENDPOINT,
+  ): 'yes' | 'no' | 'maybe' {
+    if (modelId.includes('/')) {
+      const endpoints = catalogCache?.endpointsByName.get(modelId.toLowerCase());
+      return !endpoints || endpoints.has(endpoint) ? 'yes' : 'no';
+    }
+    if (!CLAUDE_ID.test(modelId)) return 'maybe';
+    if (catalogCache) {
+      return catalogCache.endpointsByName.get(modelId.toLowerCase())?.has(endpoint) ? 'yes' : 'no';
+    }
+    warmCatalog();
+    return endpoint === '/messages' ? 'yes' : 'no';
   },
 
   /**
@@ -359,16 +400,15 @@ export const commandcodeProvider: KeyProvider = {
    * the catalog entry 'deepseek/deepseek-v4-flash' (last path segment).
    * Cached after the first catalog fetch; 'maybe' until the catalog loads.
    */
-  modelAffinityByName(bareName: string): 'yes' | 'no' | 'maybe' {
-    if (catalogCache) {
-      return catalogCache.bareNames.has(bareName.toLowerCase()) ? 'yes' : 'no';
+  modelAffinityByName(
+    bareName: string,
+    endpoint: ModelEndpoint = DEFAULT_ENDPOINT,
+  ): 'yes' | 'no' | 'maybe' {
+    if (!catalogCache) {
+      warmCatalog();
+      return 'maybe';
     }
-    // Warm the cache in the background (once per process); stay non-committal meanwhile.
-    if (!warmupStarted) {
-      warmupStarted = true;
-      void commandcodeProvider.fetchCatalog?.();
-    }
-    return 'maybe';
+    return catalogCache.endpointsByName.get(bareName.toLowerCase())?.has(endpoint) ? 'yes' : 'no';
   },
 
   /**

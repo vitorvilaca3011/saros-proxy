@@ -121,9 +121,8 @@ function load(): void {
   }
 }
 
-function persist(): void {
+function persist(path: string = getTokenUsagePath()): void {
   try {
-    const path = getTokenUsagePath();
     mkdirSync(dirname(path), { recursive: true });
     const file: TokenUsageFile = {
       since: since || Date.now(),
@@ -143,11 +142,21 @@ function schedulePersist(): void {
   // Throttle, not reset: under sustained load the write must still happen at
   // least once per debounce window instead of being pushed forever.
   if (saveTimer !== undefined) return;
-  saveTimer = setTimeout(() => {
-    saveTimer = undefined;
-    persist();
-  }, TOKEN_USAGE_SAVE_DEBOUNCE_MS);
-  saveTimer.unref?.();
+  // Resolve the destination now: a pending write belongs to the config dir
+  // active when the response was recorded, not to whatever dir is current when
+  // the timer fires.
+  try {
+    const path = getTokenUsagePath();
+    saveTimer = setTimeout(() => {
+      saveTimer = undefined;
+      persist(path);
+    }, TOKEN_USAGE_SAVE_DEBOUNCE_MS);
+    saveTimer.unref?.();
+  } catch (err) {
+    // `recordKeyTokens` never throws; an unresolvable config dir just means
+    // there is no file to persist to later.
+    logger.debug({ err }, 'failed to schedule token usage write');
+  }
 }
 
 /**

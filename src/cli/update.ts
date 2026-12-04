@@ -332,6 +332,13 @@ interface GlobalInstallProbe {
 }
 
 /**
+ * Name of a pnpm 12 alias: a 64-digit hex hash of the package, the same across
+ * versions (measured on 12.23.0 and 12.25.1). Any other symlink under the root
+ * is not retargeted by `pnpm add -g`, so it must not become the install root.
+ */
+const PNPM12_ALIAS = /^[0-9a-f]{64}$/;
+
+/**
  * Locate the pnpm 12 alias project whose `node_modules/saros-proxy` resolves to
  * `packageRoot`, returning that alias's `node_modules`. No package manager
  * runs here: a layout that does not carry the package is rejected without an
@@ -350,6 +357,7 @@ function findPnpm12Modules(
     return null;
   }
   for (const entry of entries) {
+    if (!PNPM12_ALIAS.test(entry)) continue;
     const alias = join(pnpmRoot, entry);
     if (!isLinkEntry(alias)) continue;
     const modules = join(alias, 'node_modules');
@@ -364,6 +372,13 @@ function findPnpm12Modules(
   return null;
 }
 
+/** The generic refusal that follows would hide that only the store probe failed. */
+function warnPnpmStoreUnavailable(reason: string): void {
+  console.warn(
+    chalk.yellow(`⚠ Found a pnpm global install, but \`pnpm store path\` is unusable: ${reason}`),
+  );
+}
+
 /**
  * pnpm 12 keeps one project directory per global package. `<root>/<alias>` is
  * a versionless symlink that survives upgrades; it points at the current
@@ -374,7 +389,9 @@ function findPnpm12Modules(
  * `<root>/saros-proxy/dist/index.js`, which then traverses the stable alias.
  * Accept only a package that resolves inside pnpm's store. `pnpm add -g
  * <checkout>` links the checkout from the same shape and must stay refused, or
- * the update would replace the user's working copy.
+ * the update would replace the user's working copy. `pnpm add -g
+ * file:<checkout>` is accepted on purpose: pnpm copies the package into the
+ * store, so the update replaces that copy and never touches the checkout.
  */
 function matchesPnpm12Install(
   packageRoot: string,
@@ -387,10 +404,14 @@ function matchesPnpm12Install(
   let store: string;
   try {
     store = exec('pnpm', ['store', 'path']).trim();
-  } catch {
+  } catch (err) {
+    warnPnpmStoreUnavailable(err instanceof Error ? err.message : String(err));
     return null;
   }
-  if (store === '') return null;
+  if (store === '') {
+    warnPnpmStoreUnavailable('it printed no path');
+    return null;
+  }
   const actual = canonicalPath(packageRoot);
   return isInsidePath(actual, canonicalPath(store), platform) ? modules : null;
 }

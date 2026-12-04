@@ -137,11 +137,11 @@ export interface ProxyState {
   circuitBreakerCooldownMs: number;
   activeRequests: Map<string, RequestContext>; // C4
   /**
-   * Optional model→provider affinity resolver: (providerId, modelId) →
+   * Optional model→provider affinity resolver: (providerId, modelId, path) →
    * 'yes' | 'no' | 'maybe'. Wired from the provider registry at app setup;
    * absence disables affinity routing (single-provider behavior).
    */
-  affinityResolver?: (provider: string, modelId: string) => 'yes' | 'no' | 'maybe';
+  affinityResolver?: (provider: string, modelId: string, path?: string) => 'yes' | 'no' | 'maybe';
 }
 
 /**
@@ -486,7 +486,7 @@ function parseModelSuffix(modelId: string | undefined): string | null {
  * Resolve the provider-preference predicate for a request.
  *
  * Rule: exclude providers whose verdict is definitively 'no' for the model
- * (e.g. claude-* on opencode-go). Everything else — 'yes' AND 'maybe' —
+ * on the requested path (e.g. claude-* chat on commandcode). Everything else — 'yes' AND 'maybe' —
  * serves the request, so genuinely shared models rotate across ALL their
  * keys regardless of which catalog loaded first. When no provider says 'no'
  * the filter is undefined (legacy any-key behavior).
@@ -494,6 +494,7 @@ function parseModelSuffix(modelId: string | undefined): string | null {
 function makeProviderFilter(
   state: ProxyState,
   modelId?: string,
+  path?: string,
 ): ((provider: string) => boolean) | undefined {
   if (!modelId) return undefined;
   const { model, provider: pinned } = splitModelSuffix(modelId);
@@ -509,7 +510,7 @@ function makeProviderFilter(
   const excluded = new Set<string>();
   for (const key of state.keys) {
     if (excluded.has(key.provider)) continue;
-    if (resolver(key.provider, model) === 'no') {
+    if (resolver(key.provider, model, path) === 'no') {
       excluded.add(key.provider);
     }
   }
@@ -531,6 +532,7 @@ export function selectKeyForRequest(
   state: ProxyState,
   requestId: string,
   modelId?: string,
+  path?: string,
 ): KeySnapshot | null {
   // If context already exists, return the already-assigned current key
   const existing = state.activeRequests.get(requestId);
@@ -542,7 +544,7 @@ export function selectKeyForRequest(
   const ctx: RequestContext = { requestId, triedKeys: [], currentKey: null };
   state.activeRequests.set(requestId, ctx);
 
-  const providerFilter = makeProviderFilter(state, modelId);
+  const providerFilter = makeProviderFilter(state, modelId, path);
   ctx.providerFilter = providerFilter;
   ctx.pinned = Boolean(parseModelSuffix(modelId));
 
