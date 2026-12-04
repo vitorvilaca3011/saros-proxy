@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-04
+
+### Fixed
+
+- **`claude-*` asked on `/v1/chat/completions` no longer lands on CommandCode.**
+  Provider affinity was decided by the model id alone: anything starting with
+  `claude` was marked as CommandCode's, so a chat request went to an upstream
+  that only advertises those models for `/messages` and came back
+  `unsupported_model` — a `RequestFault`, never retried, on a model the other
+  provider serves normally. Affinity now reads the endpoint the catalogue
+  advertises for that model (`MODEL_ENDPOINTS`, `modelEndpointOf`), so the same
+  id is preferred for `/messages` and avoided for `/chat/completions`. A cold
+  catalogue answers `maybe` and warms in the background instead of guessing
+  `yes`.
+- **The token-usage file lands in the directory that was current when the write
+  was scheduled.** `persist()` resolved the path when the debounce fired, so a
+  process that changed state dir in between wrote another installation's usage
+  counters into the wrong place — or into a directory that no longer existed.
+  The path is captured at schedule time, as `model-stats` already did.
+- **`update` follows only the real pnpm 12 alias, and says why when it cannot
+  read the store.** The global package lives in a hash-named project directory
+  that the next install replaces; detection used to accept any directory under
+  the global root, including a stale rename. It now takes only the 64-hex alias
+  symlink, and a failing `pnpm store path` probe prints its reason instead of
+  concluding "not a global npm, pnpm or yarn package".
+
+### Changed
+
+- **Bundled model catalogue refreshed from models.dev.** `step-5` was added;
+  `hy4-flash-free` and `step-5-preview` are gone from the served list. The
+  daemon merges additively on seed, so a model removed from the bundle stays in
+  an existing `models.json` until that file is deleted.
+
 ### Fixed
 
 - **`claude-*` chat requests are no longer routed to CommandCode** (#173). Provider
@@ -909,7 +942,8 @@ First stable release. The public surface — the `/v1/*` and `/zen/go/v1/*` rout
 - Hop-by-hop header sanitization
 - Non-root Docker user
 
-[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.3.4...v1.4.0
