@@ -37,6 +37,7 @@ import {
 import { probeModel } from './model-probe.js';
 import { getCachedProbe, setCachedProbe } from './probe-cache.js';
 import type { ModelProbe } from './probe-cache.js';
+import { runProbe } from './cli/harness-probe.js';
 import { loadModelsCatalog } from './models-catalog.js';
 import { getVersion } from './cli/overview.js';
 import { runSecretCommand } from './cli/secret.js';
@@ -233,6 +234,26 @@ if (subcommand === 'start') {
   }
   process.exit(configured.every((entry) => entry.result.success) ? 0 : 1);
 } else if (subcommand === 'probe') {
+  // Per-harness end-to-end probe (issue #180): every enabled harness must
+  // prove it can answer through the running proxy. `--models` restricts to
+  // a config-only inspection (zero requests); a positional argument pins
+  // the model used for the headless run.
+  let port = DEFAULT_PORT;
+  try {
+    port = loadConfig().port;
+  } catch {
+    // No readable config yet — probe against the documented default port.
+  }
+  const args = process.argv.slice(3);
+  const exitCode = await runProbe({
+    config: { port },
+    modelsOnly: args.includes('--models'),
+    modelOverride: args.find((arg) => !arg.startsWith('--')),
+  });
+  process.exit(exitCode);
+} else if (subcommand === 'probe-models') {
+  // Model-capability probe (moved here from `probe`): liveness, reasoning
+  // and tool calling for the opencode config's models, cached for 7 days.
   let probeConfig: ProxyConfig;
   try {
     probeConfig = loadConfig();

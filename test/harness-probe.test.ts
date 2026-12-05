@@ -1,0 +1,729 @@
+/**
+ * harness-probe.test.ts — Unit tests for the per-harness end-to-end probe
+ * (issue #180): every enabled harness must be proven against the running
+ * proxy, not just the opencode config.
+ *
+ * Fixtures live in tmp dirs and are injected through createHarnessProbes'
+ * configPaths/stateDir overrides — the same seam the config writers use.
+ * No test executes a real binary, touches the network, or reads the real
+ * home directory.
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import type { Mock } from 'vitest';
+import {
+  writeFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  existsSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { parse as parseYaml } from 'yaml';
+import {
+  createHarnessProbes,
+  HARNESS_PROBES,
+  runProbe,
+  type HarnessProbe,
+  type HarnessInspect,
+  type HarnessExecResult,
+  type RunProbeOptions,
+} from '../src/cli/harness-probe.js';
+import {
+  HARNESS_PROBE_TIMEOUT_MS,
+  HARNESS_PROBE_MODEL,
+  HARNESS_PROBE_PROMPT,
+} from '../src/constants.js';
+import type { HarnessId } from '../src/cli/harness-sync.js';
+
+const PORT = 3000;
+
+type ExecMock = Mock<(argv: string[], timeoutMs: number) => Promise<HarnessExecResult>>;
+type ServedModelsMock = Mock<() => Promise<string[] | null>>;
+type HealthCheckMock = Mock<(port: number) => Promise<boolean>>;
+
+let tmpRoot: string;
+let configPaths: Record<HarnessId, string>;
+let stateDir: string;
+
+function makeProbes(): Record<HarnessId, HarnessProbe> {
+  return createHarnessProbes({ port: PORT, configPaths, stateDir });
+}
+
+/** Write a pi/omp-style fixture: providers.saros-proxy.{baseUrl, models[]}. */
+function writePiOmpFixture(
+  path: string,
+  opts: {
+    baseUrl?: string | null;
+    models?: { id: string }[] | null;
+    withOtherProvider?: boolean;
+  } = {},
+): void {
+  const provider: Record<string, unknown> = {};
+  if (opts.baseUrl !== null && opts.baseUrl !== undefined) provider.baseUrl = opts.baseUrl;
+  if (opts.models !== null && opts.models !== undefined) provider.models = opts.models;
+  const doc: Record<string, unknown> = { providers: { 'saros-proxy': provider } };
+  if (opts.withOtherProvider) {
+    (doc.providers as Record<string, unknown>).llamacpp = {
+      baseUrl: 'http://127.0.0.1:8084/v1',
+      models: [{ id: 'local-only' }],
+    };
+  }
+  writeFileSync(path, JSON.stringify(doc, null, 2), 'utf-8');
+}
+
+function okExec(result?: Partial<HarnessExecResult>): ExecMock {
+  return vi.fn(
+    async (_argv: string[], _timeoutMs: number): Promise<HarnessExecResult> => ({
+      code: 0,
+      stdout: 'ok\n',
+      stderr: '',
+      timedOut: false,
+      missingBinary: false,
+      ...result,
+    }),
+  );
+}
+
+function fakeProbe(overrides: {
+  name?: string;
+  inspect?: () => HarnessInspect;
+  headless?: HarnessProbe['headless'];
+} = {}): HarnessProbe {
+  return {
+    name: overrides.name ?? 'fake',
+    configPath: () => join(tmpRoot, 'fake-config.json'),
+    inspect: overrides.inspect ?? (() => ({
+      baseUrl: `http://127.0.0.1:${PORT}/zen/go/v1`,
+      models: ['deepseek-v4.1-flash', 'glm-5.3'],
+      problems: [],
+    })),
+    headless: overrides.headless ?? ((model?: string) => ({
+      argv: ['fakebin', '--model', `saros-proxy/${model ?? HARNESS_PROBE_MODEL}`, HARNESS_PROBE_PROMPT],
+      timeoutMs: HARNESS_PROBE_TIMEOUT_MS,
+      parse: (stdout: string) =>
+        stdout.trim().length > 0
+          ? { ok: true }
+          : { ok: false, detail: 'harness produced no output' },
+    })),
+  };
+}
+
+interface RunHarness {
+  exitCode: number;
+  output: string;
+  exec: ExecMock;
+  servedModels: ServedModelsMock;
+  healthCheck: HealthCheckMock;
+}
+
+async function runProbeWith(
+  options: Partial<RunProbeOptions> & { registry: Record<string, HarnessProbe>; selection: string[] },
+): Promise<RunHarness> {
+  const exec = options.exec ?? okExec();
+  const servedModels = options.servedModels ?? vi.fn(async (): Promise<string[] | null> => ['deepseek-v4.1-flash', 'glm-5.3']);
+  const healthCheck = options.healthCheck ?? vi.fn(async (_port: number): Promise<boolean> => true);
+  let clock = 0;
+  const exitCode = await runProbe({
+    config: { port: PORT },
+    now: () => (clock += 500),
+    exec,
+    servedModels,
+    healthCheck,
+    ...options,
+  });
+  return {
+    exitCode,
+    output: vi.mocked(console.log).mock.calls.map((call) => call.join(' ')).join('\n'),
+    exec,
+    servedModels,
+    healthCheck,
+  };
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  tmpRoot = mkdtempSync(join(tmpdir(), 'harness-probe-'));
+  configPaths = {
+    omp: join(tmpRoot, 'models.yml'),
+    pi: join(tmpRoot, 'models.json'),
+    opencode: join(tmpRoot, 'opencode.jsonc'),
+    dsh: join(tmpRoot, 'cordis.patch.yml'),
+  };
+  stateDir = join(tmpRoot, 'state');
+});
+
+afterEach(() => {
+  rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------------------
+// Registry shape
+// ---------------------------------------------------------------------------
+
+describe('createHarnessProbes / HARNESS_PROBES', () => {
+  it('registers a probe for every harness id', () => {
+    for (const id of ['opencode', 'pi', 'omp', 'dsh'] as const) {
+      const probe = HARNESS_PROBES[id];
+      expect(probe, id).toBeDefined();
+      expect(probe.name).toBe(id);
+      expect(typeof probe.configPath).toBe('function');
+      expect(typeof probe.inspect).toBe('function');
+      expect(typeof probe.headless).toBe('function');
+    }
+  });
+
+  it('createHarnessProbes honors injected config paths', () => {
+    const probes = makeProbes();
+    expect(probes.omp.configPath()).toBe(configPaths.omp);
+    expect(probes.dsh.configPath()).toBe(configPaths.dsh);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// inspect() — static config reading, never throws
+// ---------------------------------------------------------------------------
+
+describe('inspect() — omp', () => {
+  it('reads baseUrl and saros model ids, ignoring other providers', () => {
+    writePiOmpFixture(configPaths.omp, {
+      baseUrl: `http://127.0.0.1:${PORT}/zen/go/v1`,
+      models: [{ id: 'deepseek-v4.1-flash' }, { id: 'deepseek/deepseek-v4-flash@commandcode' }],
+      withOtherProvider: true,
+    });
+    const result = makeProbes().omp.inspect();
+    expect(result.baseUrl).toBe(`http://127.0.0.1:${PORT}/zen/go/v1`);
+    expect(result.models).toEqual(['deepseek-v4.1-flash', 'deepseek/deepseek-v4-flash@commandcode']);
+    expect(result.problems).toEqual([]);
+  });
+
+  it('names a missing config file', () => {
+    const result = makeProbes().omp.inspect();
+    expect(result.baseUrl).toBeNull();
+    expect(result.models).toEqual([]);
+    expect(result.problems[0]).toMatch(/not found/i);
+    expect(result.problems[0]).toContain(configPaths.omp);
+  });
+
+  it('names an unparsable file', () => {
+    writeFileSync(configPaths.omp, 'providers: [oops: oops', 'utf-8');
+    const result = makeProbes().omp.inspect();
+    expect(result.problems.length).toBeGreaterThan(0);
+    expect(result.problems[0]).toMatch(/YAML|pars|invalid/i);
+  });
+
+  it('names a config without the saros-proxy provider', () => {
+    writePiOmpFixture(configPaths.omp, { baseUrl: null, models: null });
+    const result = makeProbes().omp.inspect();
+    expect(result.problems[0]).toMatch(/not configured/i);
+  });
+
+  it('names a provider without baseUrl', () => {
+    writePiOmpFixture(configPaths.omp, { baseUrl: null, models: [{ id: 'm1' }] });
+    const result = makeProbes().omp.inspect();
+    expect(result.problems[0]).toMatch(/baseUrl|endpoint/i);
+  });
+
+  it('names a baseUrl pointing at the wrong port', () => {
+    writePiOmpFixture(configPaths.omp, {
+      baseUrl: 'http://127.0.0.1:3001/zen/go/v1',
+      models: [{ id: 'm1' }],
+    });
+    const result = makeProbes().omp.inspect();
+    expect(result.problems[0]).toMatch(/port/i);
+    expect(result.problems[0]).toContain('3001');
+    expect(result.problems[0]).toContain(String(PORT));
+  });
+
+  it('names an unparseable baseUrl', () => {
+    writePiOmpFixture(configPaths.omp, { baseUrl: 'not a url', models: [{ id: 'm1' }] });
+    const result = makeProbes().omp.inspect();
+    expect(result.problems[0]).toMatch(/URL|valid/i);
+  });
+
+  it('names an empty model list', () => {
+    writePiOmpFixture(configPaths.omp, {
+      baseUrl: `http://127.0.0.1:${PORT}/v1`,
+      models: [],
+    });
+    const result = makeProbes().omp.inspect();
+    expect(result.problems[0]).toMatch(/no models/i);
+  });
+});
+
+describe('inspect() — pi', () => {
+  it('reads the JSON provider shape', () => {
+    writePiOmpFixture(configPaths.pi, {
+      baseUrl: `http://127.0.0.1:${PORT}/zen/go/v1`,
+      models: [{ id: 'glm-5.3' }],
+    });
+    const result = makeProbes().pi.inspect();
+    expect(result.baseUrl).toBe(`http://127.0.0.1:${PORT}/zen/go/v1`);
+    expect(result.models).toEqual(['glm-5.3']);
+    expect(result.problems).toEqual([]);
+  });
+
+  it('names a config whose saros-proxy provider is absent', () => {
+    writeFileSync(configPaths.pi, JSON.stringify({ providers: { llamacpp: {} } }), 'utf-8');
+    const result = makeProbes().pi.inspect();
+    expect(result.problems[0]).toMatch(/not configured/i);
+  });
+
+  it('names an invalid JSON file', () => {
+    writeFileSync(configPaths.pi, '{not json', 'utf-8');
+    const result = makeProbes().pi.inspect();
+    expect(result.problems[0]).toMatch(/JSON|pars|invalid/i);
+  });
+});
+
+describe('inspect() — opencode', () => {
+  const withComment = (body: Record<string, unknown>): string =>
+    `// leading comment\n${JSON.stringify(body, null, 2)}`;
+
+  it('reads options.baseURL and model map keys, tolerating JSONC comments', () => {
+    writeFileSync(configPaths.opencode, withComment({
+      provider: {
+        'saros-proxy': {
+          npm: '@ai-sdk/openai-compatible',
+          options: { baseURL: `http://127.0.0.1:${PORT}/zen/go/v1` },
+          models: { 'deepseek-v4.1-flash': {}, 'glm-5.3': {} },
+        },
+      },
+    }), 'utf-8');
+    const result = makeProbes().opencode.inspect();
+    expect(result.baseUrl).toBe(`http://127.0.0.1:${PORT}/zen/go/v1`);
+    expect(result.models).toEqual(['deepseek-v4.1-flash', 'glm-5.3']);
+    expect(result.problems).toEqual([]);
+  });
+
+  it('names a provider without the npm + baseURL endpoint', () => {
+    writeFileSync(configPaths.opencode, withComment({
+      provider: {
+        'saros-proxy': {
+          options: { baseURL: `http://127.0.0.1:${PORT}/v1` },
+          models: { m1: {} },
+        },
+      },
+    }), 'utf-8');
+    const result = makeProbes().opencode.inspect();
+    expect(result.problems[0]).toMatch(/endpoint|npm|configured/i);
+  });
+
+  it('names the wrong port in options.baseURL', () => {
+    writeFileSync(configPaths.opencode, withComment({
+      provider: {
+        'saros-proxy': {
+          npm: '@ai-sdk/openai-compatible',
+          options: { baseURL: 'http://127.0.0.1:3001/v1' },
+          models: { m1: {} },
+        },
+      },
+    }), 'utf-8');
+    const result = makeProbes().opencode.inspect();
+    expect(result.problems[0]).toMatch(/port/i);
+  });
+});
+
+describe('inspect() — dsh', () => {
+  it('reads the llm-pi-ai row of the patch layer', () => {
+    writeFileSync(configPaths.dsh, [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      saros-proxy:',
+      '        api: openai-completions',
+      `        baseURL: http://127.0.0.1:${PORT}/zen/go/v1`,
+      `        baseUrl: http://127.0.0.1:${PORT}/zen/go/v1`,
+      '        models:',
+      '          - id: deepseek-v4.1-flash',
+      '          - id: glm-5.3',
+      '- id: agent-default-model',
+      '  config:',
+      '    provider: saros-proxy',
+      '    model: deepseek-v4.1-flash',
+      '',
+    ].join('\n'), 'utf-8');
+    const result = makeProbes().dsh.inspect();
+    expect(result.baseUrl).toBe(`http://127.0.0.1:${PORT}/zen/go/v1`);
+    expect(result.models).toEqual(['deepseek-v4.1-flash', 'glm-5.3']);
+    expect(result.problems).toEqual([]);
+  });
+
+  it('names a patch layer without the llm-pi-ai row', () => {
+    writeFileSync(configPaths.dsh, '- id: something-else\n  config: {}\n', 'utf-8');
+    const result = makeProbes().dsh.inspect();
+    expect(result.problems[0]).toMatch(/llm-pi-ai/i);
+  });
+
+  it('names a malformed patch file', () => {
+    writeFileSync(configPaths.dsh, '- id: [broken\n', 'utf-8');
+    const result = makeProbes().dsh.inspect();
+    expect(result.problems.length).toBeGreaterThan(0);
+  });
+
+  it('names a missing patch file', () => {
+    const result = makeProbes().dsh.inspect();
+    expect(result.problems[0]).toMatch(/not found/i);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// headless() — argv construction only, never executed
+// ---------------------------------------------------------------------------
+
+describe('headless() — argv contract', () => {
+  it('omp runs non-interactively in JSON mode against saros-proxy/<model>', () => {
+    const spec = makeProbes().omp.headless();
+    expect(spec.argv).toEqual([
+      'omp', '-p', '--mode', 'json', '--no-session',
+      '--model', `saros-proxy/${HARNESS_PROBE_MODEL}`,
+      HARNESS_PROBE_PROMPT,
+    ]);
+    expect(spec.timeoutMs).toBe(HARNESS_PROBE_TIMEOUT_MS);
+  });
+
+  it('pi runs non-interactively in JSON mode against saros-proxy/<model>', () => {
+    const spec = makeProbes().pi.headless();
+    expect(spec.argv).toEqual([
+      'pi', '-p', '--mode', 'json', '--no-session',
+      '--model', `saros-proxy/${HARNESS_PROBE_MODEL}`,
+      HARNESS_PROBE_PROMPT,
+    ]);
+  });
+
+  it('opencode runs standalone with JSON output against saros-proxy/<model>', () => {
+    const spec = makeProbes().opencode.headless();
+    expect(spec.argv).toEqual([
+      'opencode', 'run', '--standalone', '--format', 'json',
+      '--model', `saros-proxy/${HARNESS_PROBE_MODEL}`,
+      HARNESS_PROBE_PROMPT,
+    ]);
+  });
+
+  it('dsh uses the headless profile plus a generated patch overlay', () => {
+    writeFileSync(configPaths.dsh, [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      saros-proxy:',
+      '        api: openai-completions',
+      `        baseUrl: http://127.0.0.1:${PORT}/zen/go/v1`,
+      '        models:',
+      '          - id: deepseek-v4.1-flash',
+      '          - id: glm-5.3',
+      '',
+    ].join('\n'), 'utf-8');
+    const spec = makeProbes().dsh.headless();
+    expect(spec.argv[0]).toBe('dsh');
+    expect(spec.argv).toContain('--profile');
+    expect(spec.argv).toContain('headless');
+    expect(spec.argv).toContain('--json');
+    expect(spec.argv).toContain('--patch');
+    expect(spec.argv[spec.argv.length - 1]).toBe(HARNESS_PROBE_PROMPT);
+
+    const patchPath = spec.argv[spec.argv.indexOf('--patch') + 1];
+    expect(existsSync(patchPath)).toBe(true);
+    const overlay = parseYaml(readFileSync(patchPath, 'utf-8')) as {
+      id?: string; config?: { providers?: Record<string, { models?: { id: string }[] }>; model?: string; provider?: string };
+    }[];
+    const llmRow = overlay.find((entry) => entry.id === 'llm-pi-ai');
+    const saros = llmRow?.config?.providers?.['saros-proxy'];
+    expect(saros?.models?.map((m) => m.id)).toEqual(['deepseek-v4.1-flash', 'glm-5.3']);
+    const modelRow = overlay.find((entry) => entry.id === 'agent-default-model');
+    expect(modelRow?.config?.provider).toBe('saros-proxy');
+    expect(modelRow?.config?.model).toBe(HARNESS_PROBE_MODEL);
+  });
+
+  it('dsh overlay carries the model override into agent-default-model', () => {
+    const spec = makeProbes().dsh.headless('glm-5.3');
+    const patchPath = spec.argv[spec.argv.indexOf('--patch') + 1];
+    const overlay = parseYaml(readFileSync(patchPath, 'utf-8')) as {
+      id?: string; config?: { model?: string };
+    }[];
+    const modelRow = overlay.find((entry) => entry.id === 'agent-default-model');
+    expect(modelRow?.config?.model).toBe('glm-5.3');
+  });
+
+  it('dsh headless never throws when the web patch is unreadable', () => {
+    const spec = makeProbes().dsh.headless();
+    expect(spec.argv[0]).toBe('dsh');
+    const patchPath = spec.argv[spec.argv.indexOf('--patch') + 1];
+    expect(existsSync(patchPath)).toBe(true);
+  });
+
+  it('parse() claims success only on non-empty stdout', () => {
+    const spec = makeProbes().omp.headless();
+    expect(spec.parse('ok').ok).toBe(true);
+    const empty = spec.parse('   \n');
+    expect(empty.ok).toBe(false);
+    expect(empty.detail).toBeTruthy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// runProbe() — fake harness end to end (issue #180 done criterion)
+// ---------------------------------------------------------------------------
+
+describe('runProbe() — fake harness end to end', () => {
+  it('proves a fifth fake harness registered only in the test, without touching index.ts', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe() },
+      selection: ['fake'],
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('Probing harnesses: fake');
+    expect(result.output).toMatch(/✓ fake · 2 models · 500 ms/);
+    expect(result.exec).toHaveBeenCalledTimes(1);
+    const [argv, timeoutMs] = result.exec.mock.calls[0];
+    expect(argv[0]).toBe('fakebin');
+    expect(timeoutMs).toBe(HARNESS_PROBE_TIMEOUT_MS);
+    expect(result.healthCheck).toHaveBeenCalledTimes(1);
+    expect(result.servedModels).toHaveBeenCalledTimes(1);
+  });
+
+  it('regression: selection [omp] with no opencode config does not fail with "No models found"', async () => {
+    writePiOmpFixture(configPaths.omp, {
+      baseUrl: `http://127.0.0.1:${PORT}/zen/go/v1`,
+      models: [{ id: 'deepseek-v4.1-flash' }, { id: 'deepseek/deepseek-v4-flash@commandcode' }],
+    });
+    // No opencode fixture on purpose: the old probe read only that file.
+    const result = await runProbeWith({
+      registry: makeProbes(),
+      selection: ['omp'],
+      servedModels: vi.fn(async (): Promise<string[] | null> => ['deepseek-v4.1-flash']),
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toMatch(/✓ omp · 2 models/);
+    expect(result.output).not.toMatch(/No models found/i);
+  });
+
+  it('names inspect problems and skips the headless run', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe({ inspect: () => ({ baseUrl: null, models: [], problems: ['saros-proxy provider is not configured'] }) }) },
+      selection: ['fake'],
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ fake · saros-proxy provider is not configured');
+    expect(result.exec).not.toHaveBeenCalled();
+  });
+
+  it('appends a count when a harness reports several problems', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe({ inspect: () => ({ baseUrl: null, models: [], problems: ['first problem', 'second problem', 'third problem'] }) }) },
+      selection: ['fake'],
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ fake · first problem (+2 more)');
+  });
+
+  it('exits 0 with a message when nothing is enabled', async () => {
+    const result = await runProbeWith({ registry: {}, selection: [] });
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toMatch(/No harnesses enabled/i);
+    expect(result.exec).not.toHaveBeenCalled();
+    expect(result.healthCheck).not.toHaveBeenCalled();
+  });
+
+  it('names a selection entry without a registered probe', async () => {
+    const result = await runProbeWith({ registry: {}, selection: ['ghost'] });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ ghost · no probe registered');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// runProbe() — proxy reachability and network guards
+// ---------------------------------------------------------------------------
+
+describe('runProbe() — proxy guards', () => {
+  it('fails every harness when the proxy is not running, without touching the binaries', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe() },
+      selection: ['fake'],
+      healthCheck: vi.fn(async (_port: number): Promise<boolean> => false),
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain(`✗ fake · proxy not reachable at http://127.0.0.1:${PORT}`);
+    expect(result.exec).not.toHaveBeenCalled();
+    expect(result.servedModels).not.toHaveBeenCalled();
+  });
+
+  it('skips the cross-check with a warning when /v1/models cannot be read', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe() },
+      selection: ['fake'],
+      servedModels: vi.fn(async (): Promise<string[] | null> => null),
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toMatch(/cross-check skipped/i);
+    expect(result.output).toMatch(/✓ fake · 2 models/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// runProbe() — --models mode is purely local
+// ---------------------------------------------------------------------------
+
+describe('runProbe() — --models mode', () => {
+  it('makes zero network calls and prints no timings', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe() },
+      selection: ['fake'],
+      modelsOnly: true,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('Probing harnesses (config only): fake');
+    expect(result.output).toMatch(/✓ fake · 2 models/);
+    expect(result.output).not.toMatch(/ ms/);
+    expect(result.healthCheck).not.toHaveBeenCalled();
+    expect(result.servedModels).not.toHaveBeenCalled();
+    expect(result.exec).not.toHaveBeenCalled();
+  });
+
+  it('still reports inspect problems', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe({ inspect: () => ({ baseUrl: null, models: [], problems: ['config file not found: /x'] }) }) },
+      selection: ['fake'],
+      modelsOnly: true,
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ fake · config file not found: /x');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// runProbe() — headless failure mapping
+// ---------------------------------------------------------------------------
+
+describe('runProbe() — headless failures', () => {
+  it('names a non-zero exit with the first stderr line', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe() },
+      selection: ['fake'],
+      exec: okExec({ code: 1, stdout: '', stderr: 'dsh: boot: something broke\nmore detail' }),
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ fake · exited 1: dsh: boot: something broke');
+    expect(result.output).not.toContain('more detail');
+  });
+
+  it('names a non-zero exit without stderr detail', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe() },
+      selection: ['fake'],
+      exec: okExec({ code: 1, stdout: '', stderr: '' }),
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ fake · exited 1');
+  });
+
+  it('maps a missing binary to a named failure', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe() },
+      selection: ['fake'],
+      exec: okExec({ code: null, stdout: '', stderr: 'spawn fakebin ENOENT', missingBinary: true }),
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ fake · binary not found: fakebin');
+  });
+
+  it('maps a timeout to a named failure', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe() },
+      selection: ['fake'],
+      exec: okExec({ code: null, stdout: '', stderr: '', timedOut: true }),
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain(`✗ fake · timed out after ${HARNESS_PROBE_TIMEOUT_MS / 1000}s`);
+  });
+
+  it('maps an empty successful run to a named failure', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe() },
+      selection: ['fake'],
+      exec: okExec({ code: 0, stdout: '' }),
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ fake · harness produced no output');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// runProbe() — model cross-check against /v1/models
+// ---------------------------------------------------------------------------
+
+describe('runProbe() — model cross-check', () => {
+  it('fails when a listed model is not served by the proxy', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe({ inspect: () => ({ baseUrl: `http://127.0.0.1:${PORT}/v1`, models: ['deepseek-v4.1-flash', 'm2'], problems: [] }) }) },
+      selection: ['fake'],
+      servedModels: vi.fn(async (): Promise<string[] | null> => ['deepseek-v4.1-flash']),
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ fake · 1 model not served by proxy: m2');
+  });
+
+  it('exempts @commandcode-suffixed ids (routed in chat, never listed)', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe({ inspect: () => ({ baseUrl: `http://127.0.0.1:${PORT}/v1`, models: ['deepseek-v4.1-flash', 'x/y@commandcode'], problems: [] }) }) },
+      selection: ['fake'],
+      servedModels: vi.fn(async (): Promise<string[] | null> => ['deepseek-v4.1-flash']),
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toMatch(/✓ fake · 2 models/);
+  });
+
+  it('normalizes vendor prefixes and case on both sides', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe({ inspect: () => ({ baseUrl: `http://127.0.0.1:${PORT}/v1`, models: ['deepseek/DeepSeek-V4-Flash'], problems: [] }) }) },
+      selection: ['fake'],
+      modelOverride: 'deepseek/DeepSeek-V4-Flash',
+      servedModels: vi.fn(async (): Promise<string[] | null> => ['deepseek-v4-flash']),
+    });
+    expect(result.exitCode).toBe(0);
+  });
+
+  it('truncates a long unserved list to the first three names', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe({ inspect: () => ({ baseUrl: `http://127.0.0.1:${PORT}/v1`, models: ['a', 'b', 'c', 'd', 'e'], problems: [] }) }) },
+      selection: ['fake'],
+      modelOverride: 'a',
+      servedModels: vi.fn(async (): Promise<string[] | null> => []),
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ fake · 5 models not served by proxy: a, b, c (+2 more)');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// runProbe() — model override
+// ---------------------------------------------------------------------------
+
+describe('runProbe() — model override', () => {
+  it('fails with a named reason when the override is not in the harness config', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe() },
+      selection: ['fake'],
+      modelOverride: 'zzz',
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ fake · model "zzz" is not listed in the harness config');
+    expect(result.exec).not.toHaveBeenCalled();
+  });
+
+  it('passes the override through to the headless run', async () => {
+    const result = await runProbeWith({
+      registry: { fake: fakeProbe({ inspect: () => ({ baseUrl: `http://127.0.0.1:${PORT}/v1`, models: ['zzz', 'm1'], problems: [] }) }) },
+      selection: ['fake'],
+      modelOverride: 'zzz',
+      servedModels: vi.fn(async (): Promise<string[] | null> => ['zzz', 'm1']),
+    });
+    expect(result.exitCode).toBe(0);
+    const [argv] = result.exec.mock.calls[0];
+    expect(argv).toContain('saros-proxy/zzz');
+  });
+});

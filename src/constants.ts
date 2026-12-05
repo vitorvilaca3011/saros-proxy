@@ -74,5 +74,12 @@ export const PROBE_LIVENESS_PROMPT = "Reply with the word 'pong' and nothing els
 export const PROBE_REASONING_PROMPT = 'What is 2+2? Think step by step.';
 export const PROBE_TOOL_CALLING_PROMPT = 'What is the weather in Paris?';
 
+// Per-harness end-to-end probe (`saros-proxy probe`, issue #180): the cheap
+// default model, the minimal prompt a headless run must answer, and a
+// generous timeout (harnesses may reason or call tools before answering).
+export const HARNESS_PROBE_TIMEOUT_MS = 120_000;
+export const HARNESS_PROBE_MODEL = 'deepseek-v4.1-flash';
+export const HARNESS_PROBE_PROMPT = 'Reply with exactly: ok';
+
 // Daemon auto-sync timeout (how long to wait for upstream sync before exiting)
 export const DAEMON_SYNC_TIMEOUT_MS = 30_000;

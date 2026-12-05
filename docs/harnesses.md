@@ -113,3 +113,32 @@ The model list written to each harness comes from the live provider catalogs (op
 > **Why a static model list?** The harnesses use a static `models` list on purpose. `pi` has no `/v1/models` discovery for custom providers, and `oh-my-pi`'s discovery cannot recover reasoning/context/output metadata for provider model IDs. `dsh` replaces only `providers["saros-proxy"].models` in its patch layer (`cordis.patch.yml`), which dsh rewrites at every boot — a static, explicitly-managed list is the only reliable source. Dynamic discovery would silently break thinking-level (`:max`/`:high`) role configs.
 
 ---
+
+## Proving a harness end to end (`saros-proxy probe`)
+
+`configharness`/`sync-models` write the config; `probe` proves it works. For every enabled harness it checks, in order:
+
+1. **Config** — the file exists, parses, and its `saros-proxy` provider points at the proxy's port.
+2. **Headless run** — a real non-interactive run answers through the proxy: minimal prompt `Reply with exactly: ok`, 120 s timeout, model `deepseek-v4.1-flash` unless a model id is passed.
+3. **Model cross-check** — every model the harness lists is served by `/v1/models`. Ids with an `@provider` suffix (e.g. `vendor/model@commandcode`) are exempt: the proxy strips the suffix and routes them in chat, but the catalog never lists them.
+
+```bash
+saros-proxy probe                  # every enabled harness, full end-to-end
+saros-proxy probe --models         # config inspection only (zero requests)
+saros-proxy probe glm-5.3          # pin the model used for the headless run
+```
+
+Output is one line per harness — `✓ omp · 99 models · 812 ms` or `✗ dsh · binary not found: dsh` — and the exit code is 0 only when every harness passed. The proxy is checked first (`/health`): when it is down, every harness fails with `proxy not reachable` and no binary is executed. An unreadable `/v1/models` downgrades the cross-check to a warning instead of failing the run. A missing harness binary is a named failure (`binary not found: <name>`), never a crash.
+
+The headless command per harness (success = exit 0 with non-empty stdout; what the harness prints is not interpreted):
+
+| Harness | Command |
+|---|---|
+| OpenCode | `opencode run --standalone --format json --model saros-proxy/<model> "Reply with exactly: ok"` |
+| pi | `pi -p --mode json --no-session --model saros-proxy/<model> "Reply with exactly: ok"` |
+| omp | `omp -p --mode json --no-session --model saros-proxy/<model> "Reply with exactly: ok"` |
+| dsh | `dsh --profile headless --json --patch <overlay> "Reply with exactly: ok"` |
+
+dsh's headless profile ships with an empty patch layer, so the probe generates an overlay in the saros state directory (`probe-dsh-overlay.yml`) that injects the `saros-proxy` provider row — copied from `~/.dsh/profiles/web/cordis.patch.yml` when readable — plus the `agent-default-model` row pinning the probe model. An unreadable web patch still yields a working overlay (model row only); the headless run then proves what dsh actually resolves.
+
+The per-model capability probe (liveness, reasoning, tool calling, 7-day cache) lives in `saros-proxy probe-models`.
