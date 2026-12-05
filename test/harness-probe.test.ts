@@ -181,6 +181,8 @@ describe('createHarnessProbes / HARNESS_PROBES', () => {
     const probes = makeProbes();
     expect(probes.omp.configPath()).toBe(configPaths.omp);
     expect(probes.dsh.configPath()).toBe(configPaths.dsh);
+    expect(probes.pi.configPath()).toBe(configPaths.pi);
+    expect(probes.opencode.configPath()).toBe(configPaths.opencode);
   });
 });
 
@@ -326,6 +328,32 @@ describe('inspect() — opencode', () => {
     const result = makeProbes().opencode.inspect();
     expect(result.problems[0]).toMatch(/port/i);
   });
+
+  it('names a missing opencode config file', () => {
+    const result = makeProbes().opencode.inspect();
+    expect(result.problems[0]).toMatch(/not found/i);
+    expect(result.problems[0]).toContain(configPaths.opencode);
+  });
+
+  it('names a malformed JSONC opencode config', () => {
+    writeFileSync(configPaths.opencode, '// comment\n{ provider: [broken', 'utf-8');
+    const result = makeProbes().opencode.inspect();
+    expect(result.problems[0]).toMatch(/not valid JSONC/i);
+  });
+
+  it('names an opencode provider whose models field is not a map', () => {
+    writeFileSync(configPaths.opencode, JSON.stringify({
+      provider: {
+        'saros-proxy': {
+          npm: '@ai-sdk/openai-compatible',
+          options: { baseURL: 'http://127.0.0.1:3000/v1' },
+          models: 'not-a-map',
+        },
+      },
+    }), 'utf-8');
+    const result = makeProbes().opencode.inspect();
+    expect(result.problems).toContain('saros-proxy provider lists no models');
+  });
 });
 
 describe('inspect() — dsh', () => {
@@ -368,6 +396,51 @@ describe('inspect() — dsh', () => {
   it('names a missing patch file', () => {
     const result = makeProbes().dsh.inspect();
     expect(result.problems[0]).toMatch(/not found/i);
+  });
+
+  it('names a patch layer that is not a YAML array', () => {
+    writeFileSync(configPaths.dsh, 'version: 1\nsome: mapping\n', 'utf-8');
+    const result = makeProbes().dsh.inspect();
+    expect(result.problems[0]).toMatch(/not a YAML array/i);
+  });
+
+  it('names a patch row whose saros-proxy provider has no shape', () => {
+    writeFileSync(configPaths.dsh, [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      saros-proxy: {}',
+      '',
+    ].join('\n'), 'utf-8');
+    const result = makeProbes().dsh.inspect();
+    expect(result.problems[0]).toMatch(/llm-pi-ai row has no saros-proxy provider/);
+  });
+
+  it('accepts the baseURL alias and defaults a portless URL to 80/443', () => {
+    writeFileSync(configPaths.dsh, [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      saros-proxy:',
+      '        baseURL: http://127.0.0.1/zen/go/v1',
+      '        models: not-a-list',
+      '',
+    ].join('\n'), 'utf-8');
+    const http = makeProbes().dsh.inspect();
+    expect(http.problems[0]).toMatch(/port 80, proxy runs on 3000/);
+    expect(http.problems).toContain('saros-proxy provider lists no models');
+
+    writeFileSync(configPaths.dsh, [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      saros-proxy:',
+      '        baseURL: https://127.0.0.1/zen/go/v1',
+      '        models: not-a-list',
+      '',
+    ].join('\n'), 'utf-8');
+    const https = makeProbes().dsh.inspect();
+    expect(https.problems[0]).toMatch(/port 443, proxy runs on 3000/);
   });
 });
 
@@ -462,6 +535,34 @@ describe('headless() — argv contract', () => {
     expect(empty.ok).toBe(false);
     expect(empty.detail).toBeTruthy();
   });
+
+  it('dsh overlay keeps only the model row when the web patch is not an array', () => {
+    writeFileSync(configPaths.dsh, 'version: 1\nsome: mapping\n', 'utf-8');
+    const spec = makeProbes().dsh.headless();
+    const patchPath = spec.argv[spec.argv.indexOf('--patch') + 1];
+    expect(existsSync(patchPath)).toBe(true);
+    const overlay = parseYaml(readFileSync(patchPath, 'utf-8')) as {
+      id?: string; config?: { provider?: string };
+    }[];
+    expect(overlay.some((entry) => entry.id === 'llm-pi-ai')).toBe(false);
+    const modelRow = overlay.find((entry) => entry.id === 'agent-default-model');
+    expect(modelRow?.config?.provider).toBe('saros-proxy');
+  });
+
+  it('dsh overlay drops a saros-proxy provider record that has no shape', () => {
+    writeFileSync(configPaths.dsh, [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      saros-proxy: {}',
+      '',
+    ].join('\n'), 'utf-8');
+    const spec = makeProbes().dsh.headless();
+    const patchPath = spec.argv[spec.argv.indexOf('--patch') + 1];
+    const overlay = parseYaml(readFileSync(patchPath, 'utf-8')) as { id?: string }[];
+    expect(overlay.some((entry) => entry.id === 'llm-pi-ai')).toBe(false);
+    expect(overlay.some((entry) => entry.id === 'agent-default-model')).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -526,6 +627,13 @@ describe('runProbe() — fake harness end to end', () => {
     expect(result.output).toMatch(/No harnesses enabled/i);
     expect(result.exec).not.toHaveBeenCalled();
     expect(result.healthCheck).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the default registry and clock when none is injected', async () => {
+    const exitCode = await runProbe({ config: { port: PORT }, selection: [] });
+    expect(exitCode).toBe(0);
+    expect(vi.mocked(console.log).mock.calls.map((call) => call.join(' ')).join('\n'))
+      .toMatch(/No harnesses enabled/i);
   });
 
   it('names a selection entry without a registered probe', async () => {
@@ -646,6 +754,20 @@ describe('runProbe() — headless failures', () => {
       registry: { fake: fakeProbe() },
       selection: ['fake'],
       exec: okExec({ code: 0, stdout: '' }),
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ fake · harness produced no output');
+  });
+
+  it('names a parse failure that carries no detail', async () => {
+    const result = await runProbeWith({
+      registry: {
+        fake: fakeProbe({
+          headless: () => ({ argv: ['fakebin'], timeoutMs: 1_000, parse: () => ({ ok: false }) }),
+        }),
+      },
+      selection: ['fake'],
+      exec: okExec({ code: 0, stdout: 'anything', stderr: '' }),
     });
     expect(result.exitCode).toBe(1);
     expect(result.output).toContain('✗ fake · harness produced no output');
