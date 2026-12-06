@@ -39,10 +39,12 @@ type Route = (req: IncomingMessage, res: ServerResponse) => void;
 /** Local stub of the proxy's /health and /v1/models endpoints. */
 async function startProxyStub(routes: Record<string, Route>): Promise<number> {
   const server = createServer((req, res) => {
-    const route = routes[req.url ?? ''];
-    if (route) {
-      route(req, res);
-      return;
+    const path = req.url ?? '';
+    for (const [routePath, handler] of Object.entries(routes)) {
+      if (routePath === path) {
+        handler(req, res);
+        return;
+      }
     }
     res.writeHead(404, { 'content-type': 'application/json' });
     res.end('{"error":"not found"}');
