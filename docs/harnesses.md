@@ -125,10 +125,11 @@ The model list written to each harness comes from the live provider catalogs (op
 ```bash
 saros-proxy probe                  # every enabled harness, full end-to-end
 saros-proxy probe --models         # config inspection only (zero requests)
-saros-proxy probe glm-5.3          # pin the model used for the headless run
+saros-proxy probe glm-5.3          # pin the model used for the headless run (or --model glm-5.3)
+saros-proxy probe --help           # usage, without probing
 ```
 
-Output is one line per harness — `✓ omp · 99 models · 812 ms` or `✗ dsh · binary not found: dsh` — and the exit code is 0 only when every harness passed. The proxy is checked first (`/health`): when it is down, every harness fails with `proxy not reachable` and no binary is executed. An unreadable `/v1/models` downgrades the cross-check to a warning instead of failing the run. A missing harness binary is a named failure (`binary not found: <name>`), never a crash.
+Output is one line per harness — `✓ omp · 99 models · 812 ms` or `✗ dsh · binary not found: dsh` — and the exit code is 0 only when every harness passed. The proxy is checked first (`/health`): when it is down, every harness fails with `proxy not reachable` and no binary is executed. An unreadable `/v1/models` downgrades the cross-check to a warning instead of failing the run. A missing harness binary is a named failure (`binary not found: <name>`), never a crash. `--port`/`--config` values are never mistaken for the model id; unknown flags are rejected. A corrupt `harnesses.json` or an unknown harness id is an error (exit 1), never "nothing to probe". The headless exec launches the harness binary directly, so on Windows npm-installed `.cmd` shims cannot be probed (run it on Linux/WSL, or install native binaries); the probe's dsh overlay is a per-run 0700 directory holding a 0600 file with routing fields only, removed after the run.
 
 The headless command per harness (success = exit 0 with non-empty stdout; what the harness prints is not interpreted):
 
@@ -138,7 +139,6 @@ The headless command per harness (success = exit 0 with non-empty stdout; what t
 | pi | `pi -p --mode json --no-session --model saros-proxy/<model> "Reply with exactly: ok"` |
 | omp | `omp -p --mode json --no-session --model saros-proxy/<model> "Reply with exactly: ok"` |
 | dsh | `dsh --profile headless --json --patch <overlay> "Reply with exactly: ok"` |
-
-dsh's headless profile ships with an empty patch layer, so the probe generates an overlay in the saros state directory (`probe-dsh-overlay.yml`) that injects the `saros-proxy` provider row — copied from `~/.dsh/profiles/web/cordis.patch.yml` when readable — plus the `agent-default-model` row pinning the probe model. An unreadable web patch still yields a working overlay (model row only); the headless run then proves what dsh actually resolves.
+dsh's headless profile ships with an empty patch layer, so the probe generates a per-run overlay in the saros state directory that injects the `saros-proxy` provider row (routing fields only — copied from `~/.dsh/profiles/web/cordis.patch.yml` when readable) plus the `agent-default-model` row pinning the probe model, and removes it afterwards. When the web patch is unreadable, `inspect()` already reports the missing provider, so the run fails there before any headless attempt; a model-row-only overlay cannot route on its own. `dsh` must be on `PATH`.
 
 The per-model capability probe (liveness, reasoning, tool calling, 7-day cache) lives in `saros-proxy probe-models`.

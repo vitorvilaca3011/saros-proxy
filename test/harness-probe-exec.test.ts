@@ -13,6 +13,9 @@ import type { AddressInfo } from 'node:net';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type * as childProcess from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { runProbe, type HarnessProbe } from '../src/cli/harness-probe.js';
 import { HARNESS_PROBE_MODEL } from '../src/constants.js';
 
@@ -150,6 +153,34 @@ describe('spawnExec — real subprocesses (production default exec)', () => {
     expect(result.exitCode).toBe(1);
     expect(result.output).toMatch(/✗ fake · timed out after/);
   });
+  it('reports a SIGSEGV death as a signal, not a timeout', async () => {
+    const port = await startHealthyStub();
+    const result = await runDefaults(
+      port,
+      fakeProbe([process.execPath, '-e', "process.kill(process.pid, 'SIGSEGV')"], { port }),
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ fake · killed by signal SIGSEGV');
+  });
+
+  it('names EACCES when the binary is not executable', async () => {
+    const port = await startHealthyStub();
+    const notExecutable = join(mkdtempSync(join(tmpdir(), 'probe-eacces-')), 'harness');
+    writeFileSync(notExecutable, '#!/bin/sh\nexit 0\n', 'utf-8');
+    const result = await runDefaults(port, fakeProbe([notExecutable], { port }));
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain(`✗ fake · could not run ${notExecutable}: EACCES`);
+  });
+
+  it('names the 16 MB buffer overflow as ENOBUFS', async () => {
+    const port = await startHealthyStub();
+    const result = await runDefaults(
+      port,
+      fakeProbe([process.execPath, '-e', "process.stdout.write('x'.repeat(17 * 1024 * 1024))"], { port }),
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ fake · output exceeded the 16 MB buffer limit');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -197,14 +228,14 @@ describe('defaultServedModels — real HTTP', () => {
     expect(result.output).toMatch(/✓ fake · 1 models/);
   });
 
-  it('treats a non-array data field as no served models', async () => {
+  it('treats a non-array data field as unreadable (warning, not a hard fail)', async () => {
     const port = await startProxyStub({
       '/health': (_req, res) => json(res, 200, { status: 'ok' }),
       '/v1/models': (_req, res) => json(res, 200, { data: 'not-an-array' }),
     });
     const result = await runDefaults(port, fakeProbe([process.execPath, '-e', 'console.log(1)'], { port }));
-    expect(result.exitCode).toBe(1);
-    expect(result.output).toContain('1 model not served by proxy');
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toMatch(/cross-check skipped/i);
   });
 
   it('filters non-string ids out of the served list', async () => {
@@ -245,7 +276,8 @@ describe('spawnExec — win32 timeout tree-kill', () => {
       stdout: '',
       stderr: '',
       status: null,
-      signal: 'SIGTERM',
+      signal: 'SIGKILL',
+      error: Object.assign(new Error('spawnSync ETIMEDOUT'), { code: 'ETIMEDOUT' }),
     }));
     vi.resetModules();
     vi.doMock('node:child_process', async (importOriginal) => {

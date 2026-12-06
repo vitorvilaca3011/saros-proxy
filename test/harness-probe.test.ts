@@ -17,6 +17,7 @@ import {
   rmSync,
   readFileSync,
   existsSync,
+  statSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -24,6 +25,9 @@ import { parse as parseYaml } from 'yaml';
 import {
   createHarnessProbes,
   HARNESS_PROBES,
+  parseProbeArgs,
+  readConfigPort,
+  readProbeSelection,
   runProbe,
   type HarnessProbe,
   type HarnessInspect,
@@ -846,5 +850,179 @@ describe('runProbe() — model override', () => {
     expect(result.exitCode).toBe(0);
     const [argv] = result.exec.mock.calls[0];
     expect(argv).toContain('saros-proxy/zzz');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// parseProbeArgs() — flag values are never the model id
+// ---------------------------------------------------------------------------
+
+describe('parseProbeArgs()', () => {
+  it('skips the value of --port/--config and keeps a later positional model', () => {
+    expect(parseProbeArgs(['--port', '3000']).model).toBeUndefined();
+    expect(parseProbeArgs(['--config', '/tmp/config.yaml']).model).toBeUndefined();
+    expect(parseProbeArgs(['--port', '3000', 'glm-5.3']).model).toBe('glm-5.3');
+  });
+
+  it('accepts --model <id> and --model=<id>', () => {
+    expect(parseProbeArgs(['--model', 'glm-5.3']).model).toBe('glm-5.3');
+    expect(parseProbeArgs(['--model=glm-5.3']).model).toBe('glm-5.3');
+  });
+
+  it('rejects unknown flags and missing flag values', () => {
+    expect(parseProbeArgs(['--bogus']).error).toContain('unknown flag');
+    expect(parseProbeArgs(['--port']).error).toContain('requires a value');
+    expect(parseProbeArgs(['a', 'b']).error).toContain('only one model');
+  });
+
+  it('detects --models and --help', () => {
+    expect(parseProbeArgs(['--models'])).toMatchObject({ modelsOnly: true, help: false });
+    expect(parseProbeArgs(['--help'])).toMatchObject({ help: true, modelsOnly: false });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// readProbeSelection() / readConfigPort() / overlay lifecycle
+// ---------------------------------------------------------------------------
+
+describe('readProbeSelection()', () => {
+  it('errors on corrupt JSON, a missing array and unknown ids, and dedupes', () => {
+    const path = join(tmpRoot, 'harnesses.json');
+    writeFileSync(path, '{not json', 'utf-8');
+    expect(readProbeSelection(path).error).toContain('not valid JSON');
+    writeFileSync(path, '{"harnesses":"omp"}', 'utf-8');
+    expect(readProbeSelection(path).error).toContain('no harnesses array');
+    writeFileSync(path, '{"harnesses":["ghost"]}', 'utf-8');
+    expect(readProbeSelection(path).error).toContain('unknown harness id');
+    writeFileSync(path, '{"harnesses":["omp","omp","dsh"]}', 'utf-8');
+    expect(readProbeSelection(path)).toEqual({ ids: ['omp', 'dsh'] });
+    writeFileSync(path, '{"harnesses":[]}', 'utf-8');
+    expect(readProbeSelection(path)).toEqual({ ids: [] });
+  });
+});
+
+describe('readConfigPort()', () => {
+  it('reads the port without key validation and ignores a malformed file', () => {
+    const path = join(tmpRoot, 'config.yaml');
+    writeFileSync(path, 'port: 4500\nkeys: [enc:v1:garbage]\n', 'utf-8');
+    expect(readConfigPort(path)).toBe(4500);
+    writeFileSync(path, 'port: nope\n', 'utf-8');
+    expect(readConfigPort(path)).toBeUndefined();
+    writeFileSync(path, '[unclosed', 'utf-8');
+    expect(readConfigPort(path)).toBeUndefined();
+  });
+});
+
+describe('dsh overlay lifecycle', () => {
+  it('copies routing fields only, writes 0600, and removes the file after the run', async () => {
+    writeFileSync(configPaths.dsh, [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      saros-proxy:',
+      '        baseUrl: http://127.0.0.1:3000/zen/go/v1',
+      '        api: openai',
+      '        apiKey: oc_sk_live_SECRET_ABC123456',
+      '        headers: { authorization: "Bearer oc_sk_live_SECRET_ABC123456" }',
+      '        models: [{ id: deepseek-v4.1-flash }]',
+      '',
+    ].join('\n'), 'utf-8');
+    let seenPath = '';
+    let seenContents = '';
+    let seenMode = 0;
+    const exec = vi.fn(async (argv: string[]): Promise<HarnessExecResult> => {
+      seenPath = argv[argv.indexOf('--patch') + 1];
+      seenContents = readFileSync(seenPath, 'utf-8');
+      seenMode = statSync(seenPath).mode & 0o777;
+      return { code: 0, stdout: 'ok', stderr: '', timedOut: false, missingBinary: false };
+    });
+    const result = await runProbeWith({ registry: makeProbes(), selection: ['dsh'], exec });
+    expect(result.exitCode).toBe(0);
+    expect(seenPath).toContain('probe-dsh-');
+    expect(seenContents).toContain('baseUrl');
+    expect(seenContents).not.toContain('oc_sk_live_SECRET_ABC123456');
+    expect(seenMode).toBe(0o600);
+    expect(existsSync(seenPath)).toBe(false);
+    expect(existsSync(join(seenPath, '..'))).toBe(false);
+  });
+
+  it('reports a named failure when the overlay cannot be written', async () => {
+    const stateDirFile = join(tmpRoot, 'state-is-a-file');
+    writeFileSync(stateDirFile, 'x', 'utf-8');
+    const probes = createHarnessProbes({ configPaths, stateDir: stateDirFile });
+    const result = await runProbeWith({ registry: probes, selection: ['dsh'] });
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('✗ dsh ·');
+  });
+});
+
+describe('exec failure mapping', () => {
+  const failingExec = (result: Partial<HarnessExecResult>): ReturnType<typeof vi.fn> =>
+    vi.fn(async (): Promise<HarnessExecResult> => ({
+      code: 0, stdout: 'ok', stderr: '', timedOut: false, missingBinary: false, ...result,
+    }));
+
+
+  beforeEach(() => {
+    writePiOmpFixture(configPaths.omp, {
+      baseUrl: `http://127.0.0.1:${PORT}/zen/go/v1`,
+      models: [{ id: 'deepseek-v4.1-flash' }],
+    });
+  });
+  it('reports a signal death as such, not as a timeout', async () => {
+    const result = await runProbeWith({ registry: makeProbes(), selection: ['omp'], exec: failingExec({ code: null, signal: 'SIGSEGV' }) });
+    expect(result.output).toContain('✗ omp · killed by signal SIGSEGV');
+  });
+
+  it('reports a timeout even when the exit status is 0', async () => {
+    const result = await runProbeWith({ registry: makeProbes(), selection: ['omp'], exec: failingExec({ timedOut: true }) });
+    expect(result.output).toMatch(/✗ omp · timed out after/);
+  });
+
+  it('names EACCES and ENOBUFS instead of "exited null"', async () => {
+    const eacces = await runProbeWith({ registry: makeProbes(), selection: ['omp'], exec: failingExec({ code: null, spawnError: 'EACCES' }) });
+    expect(eacces.output).toContain('✗ omp · could not run omp: EACCES');
+    const enobufs = await runProbeWith({ registry: makeProbes(), selection: ['omp'], exec: failingExec({ code: null, spawnError: 'ENOBUFS' }) });
+    expect(enobufs.output).toContain('✗ omp · output exceeded the 16 MB buffer limit');
+  });
+
+  it('redacts credentials in the first stderr line', async () => {
+    const result = await runProbeWith({
+      registry: makeProbes(),
+      selection: ['omp'],
+      exec: failingExec({ code: 1, stderr: 'Incorrect API key provided: oc_sk_live_SECRET_ABC123456\n' }),
+    });
+    expect(result.output).toContain('exited 1');
+    expect(result.output).toContain('[redacted-key]');
+    expect(result.output).not.toContain('oc_sk_live_SECRET_ABC123456');
+  });
+});
+
+describe('inspect() redaction and env placeholders', () => {
+  it('redacts key material embedded in a YAML parse error', () => {
+    writeFileSync(configPaths.omp, [
+      'providers:',
+      '  saros-proxy:',
+      '    apiKey: oc_sk_live_SECRET_ABC123456',
+      '    apiKey: duplicate',
+      '',
+    ].join('\n'), 'utf-8');
+    const inspect = makeProbes().omp.inspect();
+    const problem = inspect.problems.join(' ');
+    expect(problem).toContain('not valid YAML');
+    expect(problem).not.toContain('oc_sk_live_SECRET_ABC123456');
+  });
+
+  it('resolves {env:VAR} in baseURL', () => {
+    vi.stubEnv('HARNESS_TEST_PROXY_URL', `http://127.0.0.1:${PORT}/zen/go/v1`);
+    try {
+      writePiOmpFixture(configPaths.omp, {
+        baseUrl: '{env:HARNESS_TEST_PROXY_URL}',
+        models: [{ id: 'deepseek-v4.1-flash' }],
+      });
+      expect(makeProbes().omp.inspect().problems).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

@@ -60,7 +60,7 @@ saros-proxy configharness
 
 # Prove every enabled harness answers through the proxy end to end
 # (--models = config inspection only, zero requests; positional pins the model)
-saros-proxy probe [--models] [model-id]
+saros-proxy probe [--models] [--model <id>] [model-id]
 
 # Probe model capabilities (liveness, reasoning, tool calling)
 saros-proxy probe-models [model-id]
@@ -156,7 +156,7 @@ saros-proxy configharness --clear
 saros-proxy sync-models
 
 # Prove every enabled harness answers through the proxy end to end
-saros-proxy probe [--models] [model-id]
+saros-proxy probe [--models] [--model <id>] [model-id]
 
 # Probe model capabilities (liveness, reasoning, tool calling)
 saros-proxy probe-models [model-id]

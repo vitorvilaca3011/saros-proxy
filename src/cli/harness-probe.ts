@@ -22,9 +22,9 @@
  *   so ids containing `@` are exempt from the served-models check.
  */
 
-import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import chalk from 'chalk';
 import {
@@ -33,8 +33,8 @@ import {
   HARNESS_PROBE_PROMPT,
   HARNESS_PROBE_TIMEOUT_MS,
 } from '../constants.js';
-import { resolveSarosStateDir } from '../config.js';
-import { readHarnessSettings, type HarnessId } from './harness-sync.js';
+import { resolveConfigPath, resolveSarosStateDir } from '../config.js';
+import { getHarnessSettingsPath, readHarnessSettings, type HarnessId } from './harness-sync.js';
 import { getDefaultDshConfigPath } from './dsh-config.js';
 import { getDefaultOmpConfigPath } from './omp-config.js';
 import { getDefaultPiConfigPath } from './pi-config.js';
@@ -45,6 +45,7 @@ import {
 } from './opencode-config.js';
 import { asRecord, isNonEmptyString } from './config-shape.js';
 import { bareModelName } from './harness-models.js';
+import { redactErrorMessage, redactSecrets } from '../log-redact.js';
 
 // ---------------------------------------------------------------------------
 // Public contract
@@ -68,6 +69,8 @@ export interface HeadlessSpec {
   readonly argv: string[];
   readonly timeoutMs: number;
   parse(stdout: string): ProbeOutcome;
+  /** Removes per-run artifacts (e.g. the dsh overlay); called after exec. */
+  cleanup?(): void;
 }
 
 /** One harness's probe entry. Adding a harness = adding an entry here. */
@@ -84,6 +87,10 @@ export interface HarnessExecResult {
   readonly stderr: string;
   readonly timedOut: boolean;
   readonly missingBinary: boolean;
+  /** Set when the child could not be started or was killed abnormally (EACCES, ENOBUFS…). */
+  readonly spawnError?: string;
+  /** Signal that terminated the child (SIGSEGV, SIGKILL…), when it died by one. */
+  readonly signal?: string;
 }
 
 export type HarnessExec = (argv: string[], timeoutMs: number) => Promise<HarnessExecResult>;
@@ -122,18 +129,61 @@ function defaultParse(stdout: string): ProbeOutcome {
     : { ok: false, detail: 'harness produced no output' };
 }
 
+/** `{env:VAR}` placeholders resolve like the harness itself resolves them. */
+function resolveEnvPlaceholders(value: string): string {
+  return value.replace(/\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => process.env[name] ?? '');
+}
+
 function checkBaseUrl(baseUrl: string | null, port: number): string[] {
   if (baseUrl === null) return [];
+  const resolved = resolveEnvPlaceholders(baseUrl);
   let url: URL;
   try {
-    url = new URL(baseUrl);
+    url = new URL(resolved);
   } catch {
-    return [`baseUrl is not a valid URL: ${baseUrl}`];
+    return [`baseUrl is not a valid URL: ${resolved}`];
   }
   const urlPort = Number(url.port || (url.protocol === 'https:' ? '443' : '80'));
   return urlPort === port
     ? []
     : [`baseUrl points at port ${urlPort}, proxy runs on ${port}`];
+}
+
+/** Flags that consume the next argument as their value. */
+const VALUE_FLAGS: Record<string, true> = { '--model': true, '--port': true, '--config': true, '--host': true };
+
+export interface ProbeArgs {
+  readonly model?: string;
+  readonly modelsOnly: boolean;
+  readonly help: boolean;
+  readonly error?: string;
+}
+
+/**
+ * Parse `probe` argv. Flag values are never mistaken for the model id
+ * (`probe --port 3000` used to pin model "3000"), and unknown flags fail
+ * loudly instead of silently running a full probe.
+ */
+export function parseProbeArgs(args: readonly string[]): ProbeArgs {
+  let model: string | undefined;
+  let modelsOnly = false;
+  let help = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--models') { modelsOnly = true; continue; }
+    if (arg === '--help' || arg === '-h') { help = true; continue; }
+    if (arg.startsWith('--model=')) { model = arg.slice('--model='.length); continue; }
+    if (VALUE_FLAGS[arg] === true) {
+      const value = args[++i];
+      if (value === undefined || value.startsWith('--')) return { modelsOnly, help, error: `flag ${arg} requires a value` };
+      if (arg === '--model') model = value;
+      continue;
+    }
+    if (arg.startsWith('--')) return { modelsOnly, help, error: `unknown flag: ${arg}` };
+    if (model !== undefined) return { modelsOnly, help, error: 'only one model may be given' };
+    model = arg;
+  }
+  return { modelsOnly, help, model };
 }
 
 function readModelsFromMap(value: unknown): string[] {
@@ -207,7 +257,7 @@ function inspectPiOmp(
   try {
     doc = parse(readFileSync(path, 'utf-8'));
   } catch (err) {
-    return { baseUrl: null, models: [], problems: [`config file is not valid ${format}: ${errorMessage(err)}`] };
+    return { baseUrl: null, models: [], problems: [`config file is not valid ${format}: ${redactErrorMessage(err)}`] };
   }
   const provider = asRecord(asRecord(asRecord(doc)?.providers)?.['saros-proxy']);
   if (!hasProviderShape(provider)) {
@@ -225,7 +275,7 @@ function inspectOpencode(path: string, port: number): HarnessInspect {
   try {
     doc = JSON.parse(stripJsoncComments(readFileSync(path, 'utf-8')));
   } catch (err) {
-    return { baseUrl: null, models: [], problems: [`config file is not valid JSONC: ${errorMessage(err)}`] };
+    return { baseUrl: null, models: [], problems: [`config file is not valid JSONC: ${redactErrorMessage(err)}`] };
   }
   const provider = asRecord(asRecord(asRecord(doc)?.provider)?.['saros-proxy']);
   if (!provider || !hasOpencodeEndpoint(provider)) {
@@ -257,7 +307,7 @@ function inspectDsh(path: string, port: number): HarnessInspect {
   try {
     doc = parseYaml(readFileSync(path, 'utf-8'));
   } catch (err) {
-    return { baseUrl: null, models: [], problems: [`config file is not valid YAML: ${errorMessage(err)}`] };
+    return { baseUrl: null, models: [], problems: [`config file is not valid YAML: ${redactErrorMessage(err)}`] };
   }
   if (!Array.isArray(doc)) {
     return { baseUrl: null, models: [], problems: ['patch layer is not a YAML array'] };
@@ -278,18 +328,27 @@ function inspectDsh(path: string, port: number): HarnessInspect {
 /**
  * The headless profile's patch layer is empty on real installs, so the
  * probe injects the provider row (copied from the web patch when readable)
- * plus the model override as a dsh --patch overlay. Never throws: an
- * unreadable web patch yields an overlay with just the model row.
+ * plus the model override as a dsh --patch overlay.
+ *
+ * The overlay is per-run and short-lived: a fresh 0700 directory under the
+ * state dir, routing-only provider fields (credentials are never copied),
+ * the file at 0600, and removal after the run (see HeadlessSpec.cleanup).
+ * A fixed name would race concurrent probes and leave credentials behind.
  */
 function buildDshOverlay(provider: Record<string, unknown> | null, model: string, stateDir: string): string {
-  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const dir = mkdtempSync(join(stateDir, 'probe-dsh-'));
   const overlay: unknown[] = [];
   if (provider) {
-    overlay.push({ id: 'llm-pi-ai', config: { providers: { 'saros-proxy': provider } } });
+    const routing: Record<string, unknown> = {};
+    for (const key of ['api', 'baseUrl', 'baseURL', 'models', 'compat', 'displayName']) {
+      if (provider[key] !== undefined) routing[key] = provider[key];
+    }
+    overlay.push({ id: 'llm-pi-ai', config: { providers: { 'saros-proxy': routing } } });
   }
   overlay.push({ id: 'agent-default-model', config: { provider: 'saros-proxy', model } });
-  const path = join(stateDir, 'probe-dsh-overlay.yml');
-  writeFileSync(path, stringifyYaml(overlay), 'utf-8');
+  const path = join(dir, 'overlay.yml');
+  writeFileSync(path, stringifyYaml(overlay), { encoding: 'utf-8', mode: 0o600 });
   return path;
 }
 
@@ -352,6 +411,9 @@ export function createHarnessProbes(options: HarnessProbeOptions = {}): Record<H
         argv: ['dsh', '--profile', 'headless', '--json', '--patch', overlayPath, HARNESS_PROBE_PROMPT],
         timeoutMs: HARNESS_PROBE_TIMEOUT_MS,
         parse: defaultParse,
+        cleanup: () => {
+          rmSync(dirname(overlayPath), { recursive: true, force: true });
+        },
       };
     },
   };
@@ -375,23 +437,33 @@ const spawnExec: HarnessExec = async (argv, timeoutMs) => {
   const [binary, ...args] = argv;
   const result = spawnSync(binary, args, {
     timeout: timeoutMs,
+    // SIGTERM is ignorable; SIGKILL guarantees the deadline is enforced.
+    killSignal: 'SIGKILL',
     maxBuffer: 16 * 1024 * 1024,
     encoding: 'utf-8',
     windowsHide: true,
   });
-  const timedOut = result.signal != null;
+  const errorCode = result.error != null ? (result.error as NodeJS.ErrnoException).code : undefined;
+  // A timeout is ETIMEDOUT, never "any signal": SIGSEGV, OOM SIGKILL and a
+  // maxBuffer SIGTERM all carry a signal too. A child that exits 0 while a
+  // descendant holds stdout still reports ETIMEDOUT (status 0) here.
+  const timedOut = errorCode === 'ETIMEDOUT';
   if (timedOut && process.platform === 'win32' && typeof result.pid === 'number') {
     // Windows: killing the shell wrapper leaves the harness orphaned —
-    // take down the whole tree (repo gotcha, see AGENTS.md).
+    // take down the whole tree (repo gotcha, see AGENTS.md). POSIX has no
+    // synchronous tree-kill; a grandchild can outlive the timeout there.
     spawnSync('taskkill', ['/T', '/F', '/PID', String(result.pid)], { windowsHide: true });
   }
-  const missingBinary = result.error != null && (result.error as NodeJS.ErrnoException).code === 'ENOENT';
+  const missingBinary = errorCode === 'ENOENT';
+  const spawnError = errorCode !== undefined && !timedOut && !missingBinary ? errorCode : undefined;
   return {
     code: result.status,
     stdout: typeof result.stdout === 'string' ? result.stdout : '',
     stderr: typeof result.stderr === 'string' ? result.stderr : '',
     timedOut,
     missingBinary,
+    ...(spawnError !== undefined ? { spawnError } : {}),
+    ...(result.signal != null ? { signal: result.signal } : {}),
   };
 };
 
@@ -410,8 +482,11 @@ function defaultServedModels(port: number): () => Promise<string[] | null> {
       const res = await fetch(`http://127.0.0.1:${port}/v1/models`, { signal: AbortSignal.timeout(10_000) });
       if (!res.ok) return null;
       const body = asRecord(await res.json());
-      const data = Array.isArray(body?.data) ? body.data : [];
-      return data
+      // A 200 with a malformed data field means "could not read the list",
+      // not "serves nothing": warn and skip the cross-check instead of
+      // failing every configured model.
+      if (!Array.isArray(body?.data)) return null;
+      return body.data
         .map((entry) => asRecord(entry)?.id)
         .filter((id): id is string => isNonEmptyString(id));
     } catch {
@@ -438,6 +513,33 @@ interface ProbeDeps {
   readonly now: () => number;
 }
 
+/**
+ * Map a finished exec to a failure reason, or undefined when it succeeded.
+ * Timeout, spawn errors and signal deaths are distinct: a SIGSEGV crash or
+ * a maxBuffer overflow used to be reported as "timed out".
+ */
+function mapExecFailure(spec: HeadlessSpec, outcome: HarnessExecResult): string | undefined {
+  if (outcome.missingBinary) return `binary not found: ${spec.argv[0]}`;
+  if (outcome.timedOut) return `timed out after ${Math.round(spec.timeoutMs / 1000)}s`;
+  if (outcome.spawnError !== undefined) {
+    return outcome.spawnError === 'ENOBUFS'
+      ? 'output exceeded the 16 MB buffer limit'
+      : `could not run ${spec.argv[0]}: ${outcome.spawnError}`;
+  }
+  if (outcome.code === null) {
+    return outcome.signal !== undefined
+      ? `killed by signal ${outcome.signal}`
+      : `could not run ${spec.argv[0]}: no exit status`;
+  }
+  if (outcome.code !== 0) {
+    const firstLine = outcome.stderr.split('\n').map((line) => line.trim()).find((line) => line.length > 0);
+    return firstLine === undefined
+      ? `exited ${outcome.code}`
+      : `exited ${outcome.code}: ${redactSecrets(firstLine)}`;
+  }
+  return undefined;
+}
+
 async function probeHarness(probe: HarnessProbe, deps: ProbeDeps): Promise<ProbeAttempt> {
   const startedAt = deps.now();
   const fail = (reason: string, modelCount: number): ProbeAttempt => ({
@@ -456,17 +558,27 @@ async function probeHarness(probe: HarnessProbe, deps: ProbeDeps): Promise<Probe
     return fail(`model "${model}" is not listed in the harness config`, inspect.models.length);
   }
 
-  const spec = probe.headless(model);
-  const outcome = await deps.exec(spec.argv, spec.timeoutMs);
+  let spec: HeadlessSpec;
+  try {
+    spec = probe.headless(model);
+  } catch (err) {
+    // e.g. a dsh overlay that cannot be written (read-only state dir,
+    // ENOSPC): a named failure, never a stack trace aborting the run.
+    return fail(redactErrorMessage(err), inspect.models.length);
+  }
+  let outcome: HarnessExecResult;
+  try {
+    outcome = await deps.exec(spec.argv, spec.timeoutMs);
+  } catch (err) {
+    return fail(redactErrorMessage(err), inspect.models.length);
+  } finally {
+    spec.cleanup?.();
+  }
   const durationMs = deps.now() - startedAt;
   const finish = (ok: boolean, reason?: string): ProbeAttempt => ({ ok, reason, modelCount: inspect.models.length, durationMs });
 
-  if (outcome.missingBinary) return finish(false, `binary not found: ${spec.argv[0]}`);
-  if (outcome.timedOut) return finish(false, `timed out after ${Math.round(spec.timeoutMs / 1000)}s`);
-  if (outcome.code !== 0) {
-    const firstLine = outcome.stderr.split('\n').map((line) => line.trim()).find((line) => line.length > 0);
-    return finish(false, firstLine === undefined ? `exited ${outcome.code}` : `exited ${outcome.code}: ${firstLine}`);
-  }
+  const failure = mapExecFailure(spec, outcome);
+  if (failure !== undefined) return finish(false, failure);
   const parsed = spec.parse(outcome.stdout);
   if (!parsed.ok) return finish(false, parsed.detail ?? 'harness produced no output');
 
@@ -481,9 +593,65 @@ async function probeHarness(probe: HarnessProbe, deps: ProbeDeps): Promise<Probe
 // Command entry point
 // ---------------------------------------------------------------------------
 
+/**
+ * Raw harnesses.json read for the probe: a corrupt file or an unknown id is
+ * an error, never an empty list (an empty list would exit 0 and read as a
+ * proven install). A missing file keeps the legacy opencode default; an
+ * explicit empty array stays a deliberate opt-out. Duplicates are dropped.
+ */
+export function readProbeSelection(path: string = getHarnessSettingsPath()): { ids: HarnessId[]; error?: string } {
+  if (!existsSync(path)) return { ids: readHarnessSettings() };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, 'utf-8'));
+  } catch (err) {
+    return { ids: [], error: `harnesses.json is not valid JSON (${redactErrorMessage(err)}): ${path}` };
+  }
+  const harnesses = asRecord(raw)?.harnesses;
+  if (!Array.isArray(harnesses)) return { ids: [], error: `harnesses.json has no harnesses array: ${path}` };
+  const valid: HarnessId[] = [];
+  const unknown: string[] = [];
+  for (const entry of harnesses) {
+    if (entry === 'opencode' || entry === 'pi' || entry === 'omp' || entry === 'dsh') {
+      if (!valid.includes(entry)) valid.push(entry);
+    } else {
+      unknown.push(String(entry));
+    }
+  }
+  if (unknown.length > 0) {
+    return { ids: [], error: `unknown harness id(s) in ${path}: ${unknown.join(', ')}` };
+  }
+  return { ids: valid };
+}
+
+/**
+ * Port from config.yaml without key/secret validation: loadConfig() throws
+ * on missing keys or a missing passphrase even when the YAML is readable,
+ * and the probe does not need API keys at all.
+ */
+export function readConfigPort(path: string = resolveConfigPath()): number | undefined {
+  try {
+    const doc = asRecord(parseYaml(readFileSync(path, 'utf-8')));
+    const port = doc?.port;
+    return typeof port === 'number' && Number.isInteger(port) ? port : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runProbe(options: RunProbeOptions): Promise<number> {
   const registry: Record<string, HarnessProbe> = options.registry ?? createHarnessProbes({ port: options.config.port });
-  const selection = options.selection ?? readHarnessSettings();
+  let selection: readonly string[];
+  if (options.selection !== undefined) {
+    selection = options.selection;
+  } else {
+    const resolved = readProbeSelection();
+    if (resolved.error !== undefined) {
+      console.error(chalk.red(`✗ ${resolved.error}`));
+      return 1;
+    }
+    selection = resolved.ids;
+  }
   const modelsOnly = options.modelsOnly === true;
   const exec = options.exec ?? spawnExec;
   const servedModels = options.servedModels ?? defaultServedModels(options.config.port);

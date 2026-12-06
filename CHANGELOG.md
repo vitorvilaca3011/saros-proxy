@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`saros-proxy probe` proves every enabled harness end to end** (issue #180). For each harness in the `configharness` selection it checks the config exists, parses, and points the `saros-proxy` provider at the proxy port; runs a real headless prompt through the proxy; and cross-checks the harness's model list against `/v1/models` (`@provider` ids exempt). One `✓ <harness> · N models · T ms` line per harness; exit 1 names every failure. `--models` inspects configs only (zero requests); a positional model or `--model <id>` pins the headless model; `--port`/`--config` values are never mistaken for the model id and unknown flags are rejected. A corrupt `harnesses.json` or unknown harness id exits 1 instead of a false green. The dsh overlay is a per-run 0600 file with routing fields only, removed afterwards.
+- **`saros-proxy probe-models`** now carries the per-model capability probe (liveness, reasoning, tool calling, 7-day cache) that `probe` used to run.
+
+### Changed
+
+- **Breaking CLI change:** `probe <model-id>` no longer runs the capability probe (it now pins the model for the harness end-to-end run); use `probe-models <model-id>` for the old behavior.
+
 ## [1.5.1] - 2026-12-04
 
 ### Fixed

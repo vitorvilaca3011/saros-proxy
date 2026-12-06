@@ -37,7 +37,7 @@ import {
 import { probeModel } from './model-probe.js';
 import { getCachedProbe, setCachedProbe } from './probe-cache.js';
 import type { ModelProbe } from './probe-cache.js';
-import { runProbe } from './cli/harness-probe.js';
+import { parseProbeArgs, readConfigPort, runProbe } from './cli/harness-probe.js';
 import { loadModelsCatalog } from './models-catalog.js';
 import { getVersion } from './cli/overview.js';
 import { runSecretCommand } from './cli/secret.js';
@@ -236,19 +236,30 @@ if (subcommand === 'start') {
 } else if (subcommand === 'probe') {
   // Per-harness end-to-end probe (issue #180): every enabled harness must
   // prove it can answer through the running proxy. `--models` restricts to
-  // a config-only inspection (zero requests); a positional argument pins
-  // the model used for the headless run.
-  let port = DEFAULT_PORT;
+  // a config-only inspection (zero requests); a positional argument or
+  // --model pins the model used for the headless run.
+  const args = process.argv.slice(3);
+  const parsed = parseProbeArgs(args);
+  if (parsed.error !== undefined) {
+    console.error(chalk.red(`✗ ${parsed.error}`));
+    process.exit(1);
+  }
+  if (parsed.help) {
+    printHelp();
+    process.exit(0);
+  }
+  let port: number;
   try {
     port = loadConfig().port;
   } catch {
-    // No readable config yet — probe against the documented default port.
+    // Key/secret validation failed, but the YAML may still name the port:
+    // the probe does not need API keys, only the proxy's address.
+    port = readConfigPort() ?? DEFAULT_PORT;
   }
-  const args = process.argv.slice(3);
   const exitCode = await runProbe({
     config: { port },
-    modelsOnly: args.includes('--models'),
-    modelOverride: args.find((arg) => !arg.startsWith('--')),
+    modelsOnly: parsed.modelsOnly,
+    modelOverride: parsed.model,
   });
   process.exit(exitCode);
 } else if (subcommand === 'probe-models') {
