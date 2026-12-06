@@ -270,6 +270,14 @@ curl http://127.0.0.1:{port}/health
 
 Expected: `{"status":"ok","keyCount":2,"enabledCount":2,...}`
 
+Then prove every enabled harness answers through the proxy:
+
+```bash
+saros-proxy probe
+```
+
+Exit 0 with one `✓ <harness> · N models · T ms` line per enabled harness means the installation is complete: each harness's config parses, points at this port, answers a real headless run, and its listed models are served by `/v1/models` (when `/v1/models` is unreadable the cross-check is skipped with a warning, and exit 0 then means config + headless run proven). An empty selection (`{"harnesses":[]}`) exits 0 with a dim message, so check the selection too. Exit 1 names the failing harness and reason — fix it and rerun before calling the install done; a corrupt `harnesses.json` or an unknown harness id also exits 1. `probe --models` checks configs only (zero requests); the per-model capability probe is `probe-models`.
+
 For request-level forensics, `curl -s http://127.0.0.1:{port}/debug/recent` lists the last 200 proxied requests with `requestId`, `provider`, `keyLabel`, `status` and timing — correlate it with the `evt:"request.complete"` line carrying the same `requestId`.
 
 ### 2.5 Auto-Start on Login (if requested)
@@ -293,7 +301,10 @@ Saros exposes one OpenAI-compatible endpoint — `http://127.0.0.1:{port}/zen/go
 saros-proxy configharness oc
 saros-proxy configharness        # show the current selection
 saros-proxy sync-models          # refresh every selected harness with the live model list
+saros-proxy probe                # prove every enabled harness answers through the proxy (exit 0 = section done)
 ```
+
+Finish the section with `saros-proxy probe` (see 2.4): exit 0 — one `✓ <harness> · N models · T ms` line per enabled harness — means every configured harness answers through the proxy. A configured-but-unproven harness is not done; fix the named failure (or re-run `configharness`/`sync-models`) and probe again.
 
 Map the Phase 1 answer to the flags, and pass them in one call when more than one applies
 (`saros-proxy configharness oc omp`):
