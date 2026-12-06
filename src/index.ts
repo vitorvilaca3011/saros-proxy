@@ -252,9 +252,9 @@ if (subcommand === 'start') {
   try {
     port = loadConfig().port;
   } catch {
-    // Key/secret validation failed, but the YAML may still name the port:
-    // the probe does not need API keys, only the proxy's address.
-    port = readConfigPort() ?? DEFAULT_PORT;
+    // Key/secret validation failed, but --port or the YAML may still name
+    // the port: the probe does not need API keys, only the proxy address.
+    port = parsed.portValue ?? readConfigPort() ?? DEFAULT_PORT;
   }
   const exitCode = await runProbe({
     config: { port },

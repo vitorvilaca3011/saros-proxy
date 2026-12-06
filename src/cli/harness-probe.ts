@@ -22,7 +22,7 @@
  *   so ids containing `@` are exempt from the served-models check.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -44,6 +44,7 @@ import {
   stripJsoncComments,
 } from './opencode-config.js';
 import { asRecord, isNonEmptyString } from './config-shape.js';
+import { isValidPort } from '../validation.js';
 import { bareModelName } from './harness-models.js';
 import { redactErrorMessage, redactSecrets } from '../log-redact.js';
 
@@ -118,9 +119,6 @@ export interface HarnessProbeOptions {
 // Shared helpers
 // ---------------------------------------------------------------------------
 
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 /** Success when the harness produced any output; exit code carries detail. */
 function defaultParse(stdout: string): ProbeOutcome {
@@ -157,6 +155,8 @@ export interface ProbeArgs {
   readonly modelsOnly: boolean;
   readonly help: boolean;
   readonly error?: string;
+  /** Explicit `--port` value, preferred over the YAML port on fallback. */
+  readonly portValue?: number;
 }
 
 /**
@@ -168,22 +168,33 @@ export function parseProbeArgs(args: readonly string[]): ProbeArgs {
   let model: string | undefined;
   let modelsOnly = false;
   let help = false;
+  let portValue: number | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--models') { modelsOnly = true; continue; }
     if (arg === '--help' || arg === '-h') { help = true; continue; }
-    if (arg.startsWith('--model=')) { model = arg.slice('--model='.length); continue; }
+    if (arg.startsWith('--model=')) {
+      const value = arg.slice('--model='.length);
+      if (value.length === 0) return { modelsOnly, help, error: 'flag --model requires a value' };
+      if (model !== undefined) return { modelsOnly, help, error: 'only one model may be given' };
+      model = value;
+      continue;
+    }
     if (VALUE_FLAGS[arg] === true) {
       const value = args[++i];
       if (value === undefined || value.startsWith('--')) return { modelsOnly, help, error: `flag ${arg} requires a value` };
-      if (arg === '--model') model = value;
+      if (arg === '--port' && isValidPort(value)) portValue = Number(value);
+      if (arg === '--model') {
+        if (model !== undefined) return { modelsOnly, help, error: 'only one model may be given' };
+        model = value;
+      }
       continue;
     }
     if (arg.startsWith('--')) return { modelsOnly, help, error: `unknown flag: ${arg}` };
     if (model !== undefined) return { modelsOnly, help, error: 'only one model may be given' };
     model = arg;
   }
-  return { modelsOnly, help, model };
+  return { modelsOnly, help, model, ...(portValue !== undefined ? { portValue } : {}) };
 }
 
 function readModelsFromMap(value: unknown): string[] {
@@ -338,18 +349,23 @@ function inspectDsh(path: string, port: number): HarnessInspect {
 function buildDshOverlay(provider: Record<string, unknown> | null, model: string, stateDir: string): string {
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const dir = mkdtempSync(join(stateDir, 'probe-dsh-'));
-  const overlay: unknown[] = [];
-  if (provider) {
-    const routing: Record<string, unknown> = {};
-    for (const key of ['api', 'baseUrl', 'baseURL', 'models', 'compat', 'displayName']) {
-      if (provider[key] !== undefined) routing[key] = provider[key];
+  try {
+    const overlay: unknown[] = [];
+    if (provider) {
+      const routing: Record<string, unknown> = {};
+      for (const key of ['api', 'baseUrl', 'baseURL', 'models', 'compat', 'displayName']) {
+        if (provider[key] !== undefined) routing[key] = provider[key];
+      }
+      overlay.push({ id: 'llm-pi-ai', config: { providers: { 'saros-proxy': routing } } });
     }
-    overlay.push({ id: 'llm-pi-ai', config: { providers: { 'saros-proxy': routing } } });
+    overlay.push({ id: 'agent-default-model', config: { provider: 'saros-proxy', model } });
+    const path = join(dir, 'overlay.yml');
+    writeFileSync(path, stringifyYaml(overlay), { encoding: 'utf-8', mode: 0o600 });
+    return path;
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true });
+    throw err;
   }
-  overlay.push({ id: 'agent-default-model', config: { provider: 'saros-proxy', model } });
-  const path = join(dir, 'overlay.yml');
-  writeFileSync(path, stringifyYaml(overlay), { encoding: 'utf-8', mode: 0o600 });
-  return path;
 }
 
 // ---------------------------------------------------------------------------
@@ -572,7 +588,11 @@ async function probeHarness(probe: HarnessProbe, deps: ProbeDeps): Promise<Probe
   } catch (err) {
     return fail(redactErrorMessage(err), inspect.models.length);
   } finally {
-    spec.cleanup?.();
+    try {
+      spec.cleanup?.();
+    } catch {
+      // Best-effort removal: the overlay is secret-free and 0600.
+    }
   }
   const durationMs = deps.now() - startedAt;
   const finish = (ok: boolean, reason?: string): ProbeAttempt => ({ ok, reason, modelCount: inspect.models.length, durationMs });
@@ -633,7 +653,7 @@ export function readConfigPort(path: string = resolveConfigPath()): number | und
   try {
     const doc = asRecord(parseYaml(readFileSync(path, 'utf-8')));
     const port = doc?.port;
-    return typeof port === 'number' && Number.isInteger(port) ? port : undefined;
+    return isValidPort(port) ? Number(port) : undefined;
   } catch {
     return undefined;
   }

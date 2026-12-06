@@ -875,6 +875,17 @@ describe('parseProbeArgs()', () => {
     expect(parseProbeArgs(['a', 'b']).error).toContain('only one model');
   });
 
+  it('rejects a second model given by flag or position, and an empty --model=', () => {
+    expect(parseProbeArgs(['glm-5.3', '--model', 'other']).error).toContain('only one model');
+    expect(parseProbeArgs(['--model', 'a', '--model=b']).error).toContain('only one model');
+    expect(parseProbeArgs(['--model=']).error).toContain('requires a value');
+  });
+
+  it('captures a valid --port value for the fallback', () => {
+    expect(parseProbeArgs(['--port', '4500']).portValue).toBe(4500);
+    expect(parseProbeArgs(['--port', 'nope']).portValue).toBeUndefined();
+  });
+
   it('detects --models and --help', () => {
     expect(parseProbeArgs(['--models'])).toMatchObject({ modelsOnly: true, help: false });
     expect(parseProbeArgs(['--help'])).toMatchObject({ help: true, modelsOnly: false });
