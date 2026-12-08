@@ -59,8 +59,9 @@ saros-proxy configharness --clear
 saros-proxy configharness
 
 # Prove every enabled harness answers through the proxy end to end
-# (--models = config inspection only, zero requests; positional pins the model)
-saros-proxy probe [--models] [--model <id>] [model-id]
+# (--models = config inspection only, zero requests; --list = likely models,
+#  no run; --model <id>/positional pins the model the headless run uses)
+saros-proxy probe [--list] [--models] [--model <id>] [model-id]
 
 # Probe model capabilities (liveness, reasoning, tool calling)
 saros-proxy probe-models [model-id]
@@ -156,7 +157,7 @@ saros-proxy configharness --clear
 saros-proxy sync-models
 
 # Prove every enabled harness answers through the proxy end to end
-saros-proxy probe [--models] [--model <id>] [model-id]
+saros-proxy probe [--list] [--models] [--model <id>] [model-id]
 
 # Probe model capabilities (liveness, reasoning, tool calling)
 saros-proxy probe-models [model-id]
@@ -169,7 +170,7 @@ It only touches `providers["saros-proxy"].models` in the target configs. `config
 `saros-proxy start` runs the same sync on boot and logs one line per harness (`omp synced to …`, `omp: <error>`), so a daemon started that way only needs `configharness`.
 The autostart unit is the exception: it runs `saros-proxy serve` (Linux) or a hidden `start` (Windows), so it does not run the harness sync at boot — after changing the selection there, run `saros-proxy sync-models` (or `saros-proxy restart`) once.
 The old name `sync-upstream` still works as a deprecated alias.
-`probe` proves every enabled harness (the `configharness` selection) end to end through the running proxy: each harness's config must exist, parse, and point at the proxy port; a real headless run must get an answer; and every model it lists must be served by `/v1/models` — except ids with an `@provider` suffix, which route in chat but are never listed. Exit 1 names every failing harness; `--models` runs the config inspection only (zero requests). The capability probe moved to `probe-models` (liveness, reasoning, tool-calling per model, 7-day cache).
+`probe` proves every enabled harness (the `configharness` selection) end to end through the running proxy once you pin a model with `--model <id>` (or a positional id): each harness's config must exist, parse, and point at the proxy port; a real headless run must get an answer with that model; and every model it lists must be served by `/v1/models` — except ids with an `@provider` suffix, which route in chat but are never listed. Without a model, `probe` runs nothing: it lists, per harness, the models both the harness config and `/v1/models` list, and exits 1 so you pick one; `--list` prints the same list and exits 0. `--port` always overrides the port in `config.yaml`. Exit 1 names every failing harness; `--models` runs the config inspection only (zero requests). The capability probe moved to `probe-models` (liveness, reasoning, tool-calling per model, 7-day cache).
 
 **Daemon config path:** By default the daemon looks for `config.yaml` at:
 - Linux/macOS: `~/.config/saros/config.yaml`

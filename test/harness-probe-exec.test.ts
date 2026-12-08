@@ -17,7 +17,9 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runProbe, type HarnessProbe } from '../src/cli/harness-probe.js';
-import { HARNESS_PROBE_MODEL } from '../src/constants.js';
+
+// Fixture id, never a real catalog model: a models:refresh must not break this.
+const MODEL = 'fake-model-a';
 
 let servers: Server[] = [];
 
@@ -62,7 +64,7 @@ async function startProxyStub(routes: Record<string, Route>): Promise<number> {
 async function startHealthyStub(): Promise<number> {
   return startProxyStub({
     '/health': (_req, res) => json(res, 200, { status: 'ok' }),
-    '/v1/models': (_req, res) => json(res, 200, { data: [{ id: HARNESS_PROBE_MODEL }] }),
+    '/v1/models': (_req, res) => json(res, 200, { data: [{ id: MODEL }] }),
   });
 }
 
@@ -77,7 +79,7 @@ function fakeProbe(argv: string[], opts: { port: number; models?: string[]; time
     configPath: () => '/unused-in-exec-tests',
     inspect: () => ({
       baseUrl: `http://127.0.0.1:${opts.port}/zen/go/v1`,
-      models: opts.models ?? [HARNESS_PROBE_MODEL],
+      models: opts.models ?? [MODEL],
       problems: [],
     }),
     headless: () => ({
@@ -103,6 +105,7 @@ async function runDefaults(
   let clock = 1_000;
   const exitCode = await runProbe({
     config: { port },
+    modelOverride: MODEL,
     now: () => (clock += 5),
     registry: { fake: probe },
     selection: ['fake'],
@@ -242,7 +245,7 @@ describe('defaultServedModels — real HTTP', () => {
     const port = await startProxyStub({
       '/health': (_req, res) => json(res, 200, { status: 'ok' }),
       '/v1/models': (_req, res) => json(res, 200, {
-        data: [{ id: HARNESS_PROBE_MODEL }, { id: 42 }, { other: 'x' }],
+        data: [{ id: MODEL }, { id: 42 }, { other: 'x' }],
       }),
     });
     const result = await runDefaults(port, fakeProbe([process.execPath, '-e', 'console.log(1)'], { port }));
@@ -294,6 +297,7 @@ describe('spawnExec — win32 timeout tree-kill', () => {
       let clock = 1_000;
       const exitCode = await freshRunProbe({
         config: { port: 1 },
+        modelOverride: MODEL,
         now: () => (clock += 5),
         registry: { fake: fakeProbe(['ignored'], { port: 1 }) },
         selection: ['fake'],

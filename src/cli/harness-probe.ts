@@ -29,7 +29,6 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import chalk from 'chalk';
 import {
   DEFAULT_PORT,
-  HARNESS_PROBE_MODEL,
   HARNESS_PROBE_PROMPT,
   HARNESS_PROBE_TIMEOUT_MS,
 } from '../constants.js';
@@ -79,7 +78,8 @@ export interface HarnessProbe {
   readonly name: string;
   configPath(): string;
   inspect(): HarnessInspect;
-  headless(model?: string): HeadlessSpec;
+  /** The model is always chosen by the caller (`--model`/positional). */
+  headless(model: string): HeadlessSpec;
 }
 
 export interface HarnessExecResult {
@@ -102,6 +102,8 @@ export interface RunProbeOptions {
   readonly config: { port: number };
   readonly selection?: readonly string[];
   readonly modelsOnly?: boolean;
+  /** `--list`: print the likely models and never run a harness. */
+  readonly listOnly?: boolean;
   readonly modelOverride?: string;
   readonly exec?: HarnessExec;
   readonly servedModels?: () => Promise<string[] | null>;
@@ -148,53 +150,67 @@ function checkBaseUrl(baseUrl: string | null, port: number): string[] {
 }
 
 /** Flags that consume the next argument as their value. */
-const VALUE_FLAGS: Record<string, true> = { '--model': true, '--port': true, '--config': true, '--host': true };
+const VALUE_FLAGS: Record<string, true> = { '--model': true, '--port': true };
 
 export interface ProbeArgs {
   readonly model?: string;
   readonly modelsOnly: boolean;
+  readonly listOnly: boolean;
   readonly help: boolean;
   readonly error?: string;
-  /** Explicit `--port` value, preferred over the YAML port on fallback. */
+  /** Explicit `--port` value, preferred over the configured port. */
   readonly portValue?: number;
 }
 
 /**
  * Parse `probe` argv. Flag values are never mistaken for the model id
  * (`probe --port 3000` used to pin model "3000"), and unknown flags fail
- * loudly instead of silently running a full probe.
+ * loudly instead of silently running a full probe. `--config` and `--host`
+ * are unknown on purpose: they were accepted and ignored before.
  */
 export function parseProbeArgs(args: readonly string[]): ProbeArgs {
   let model: string | undefined;
   let modelsOnly = false;
+  let listOnly = false;
   let help = false;
   let portValue: number | undefined;
+  const fail = (error: string): ProbeArgs => ({ modelsOnly, listOnly, help, error });
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--models') { modelsOnly = true; continue; }
+    if (arg === '--list') { listOnly = true; continue; }
     if (arg === '--help' || arg === '-h') { help = true; continue; }
     if (arg.startsWith('--model=')) {
       const value = arg.slice('--model='.length);
-      if (value.length === 0) return { modelsOnly, help, error: 'flag --model requires a value' };
-      if (model !== undefined) return { modelsOnly, help, error: 'only one model may be given' };
+      if (value.length === 0) return fail('flag --model requires a value');
+      if (model !== undefined) return fail('only one model may be given');
       model = value;
       continue;
     }
     if (VALUE_FLAGS[arg] === true) {
       const value = args[++i];
-      if (value === undefined || value.startsWith('--')) return { modelsOnly, help, error: `flag ${arg} requires a value` };
+      if (value === undefined || value.startsWith('--')) return fail(`flag ${arg} requires a value`);
       if (arg === '--port' && isValidPort(value)) portValue = Number(value);
       if (arg === '--model') {
-        if (model !== undefined) return { modelsOnly, help, error: 'only one model may be given' };
+        if (model !== undefined) return fail('only one model may be given');
         model = value;
       }
       continue;
     }
-    if (arg.startsWith('--')) return { modelsOnly, help, error: `unknown flag: ${arg}` };
-    if (model !== undefined) return { modelsOnly, help, error: 'only one model may be given' };
+    if (arg.startsWith('--')) return fail(`unknown flag: ${arg}`);
+    if (model !== undefined) return fail('only one model may be given');
     model = arg;
   }
-  return { modelsOnly, help, model, ...(portValue !== undefined ? { portValue } : {}) };
+  if (listOnly && (modelsOnly || model !== undefined)) {
+    return fail('flag --list cannot be combined with a model or --models');
+  }
+  return {
+    modelsOnly,
+    listOnly,
+    help,
+    ...(model !== undefined ? { model } : {}),
+    ...(portValue !== undefined ? { portValue } : {}),
+  };
 }
 
 function readModelsFromMap(value: unknown): string[] {
@@ -235,13 +251,20 @@ function formatProblems(problems: readonly string[]): string {
 }
 
 /**
- * Models the harness lists but the proxy does not serve. Ids containing
- * `@` carry a provider suffix: they route in chat (the proxy strips the
- * suffix upstream) but /v1/models never lists them — exempt by design.
+ * Models the harness lists that the proxy can serve, in config order. Names
+ * are compared by bare id (vendor prefix and case ignored), and an
+ * `@provider` suffix counts as servable: it routes in chat (the proxy strips
+ * the suffix upstream) though /v1/models never lists it.
  */
-function findUnservedModels(configured: readonly string[], served: readonly string[]): string[] {
+function servableModels(configured: readonly string[], served: readonly string[]): string[] {
   const servedNames = new Set(served.map((id) => bareModelName(id)));
-  return configured.filter((id) => !id.includes('@') && !servedNames.has(bareModelName(id)));
+  return configured.filter((id) => id.includes('@') || servedNames.has(bareModelName(id)));
+}
+
+/** Models the harness lists but the proxy does not serve. */
+function findUnservedModels(configured: readonly string[], served: readonly string[]): string[] {
+  const servable = new Set(servableModels(configured, served));
+  return configured.filter((id) => !servable.has(id));
 }
 
 function formatUnserved(unserved: readonly string[]): string {
@@ -394,7 +417,7 @@ export function createHarnessProbes(options: HarnessProbeOptions = {}): Record<H
     headless: (model) => ({
       argv: [
         binary, '-p', '--mode', 'json', '--no-session',
-        '--model', `saros-proxy/${model ?? HARNESS_PROBE_MODEL}`,
+        '--model', `saros-proxy/${model}`,
         HARNESS_PROBE_PROMPT,
       ],
       timeoutMs: HARNESS_PROBE_TIMEOUT_MS,
@@ -409,7 +432,7 @@ export function createHarnessProbes(options: HarnessProbeOptions = {}): Record<H
     headless: (model) => ({
       argv: [
         'opencode', 'run', '--standalone', '--format', 'json',
-        '--model', `saros-proxy/${model ?? HARNESS_PROBE_MODEL}`,
+        '--model', `saros-proxy/${model}`,
         HARNESS_PROBE_PROMPT,
       ],
       timeoutMs: HARNESS_PROBE_TIMEOUT_MS,
@@ -422,7 +445,7 @@ export function createHarnessProbes(options: HarnessProbeOptions = {}): Record<H
     configPath: () => paths.dsh,
     inspect: () => inspectDsh(paths.dsh, port),
     headless: (model) => {
-      const overlayPath = buildDshOverlay(readDshProviderRecord(paths.dsh), model ?? HARNESS_PROBE_MODEL, stateDir);
+      const overlayPath = buildDshOverlay(readDshProviderRecord(paths.dsh), model, stateDir);
       return {
         argv: ['dsh', '--profile', 'headless', '--json', '--patch', overlayPath, HARNESS_PROBE_PROMPT],
         timeoutMs: HARNESS_PROBE_TIMEOUT_MS,
@@ -523,7 +546,8 @@ interface ProbeAttempt {
 }
 
 interface ProbeDeps {
-  readonly modelOverride?: string;
+  /** Always resolved by runProbe: the probe never picks a model on its own. */
+  readonly model: string;
   readonly exec: HarnessExec;
   readonly served: string[] | null;
   readonly now: () => number;
@@ -569,14 +593,13 @@ async function probeHarness(probe: HarnessProbe, deps: ProbeDeps): Promise<Probe
   if (inspect.problems.length > 0) {
     return fail(formatProblems(inspect.problems), inspect.models.length);
   }
-  const model = deps.modelOverride ?? HARNESS_PROBE_MODEL;
-  if (!inspect.models.includes(model)) {
-    return fail(`model "${model}" is not listed in the harness config`, inspect.models.length);
+  if (!inspect.models.includes(deps.model)) {
+    return fail(`model "${deps.model}" is not listed in the harness config`, inspect.models.length);
   }
 
   let spec: HeadlessSpec;
   try {
-    spec = probe.headless(model);
+    spec = probe.headless(deps.model);
   } catch (err) {
     // e.g. a dsh overlay that cannot be written (read-only state dir,
     // ENOSPC): a named failure, never a stack trace aborting the run.
@@ -659,6 +682,109 @@ export function readConfigPort(path: string = resolveConfigPath()): number | und
   }
 }
 
+/** `--models`: static config inspection only, zero requests. */
+function reportConfigOnly(registry: Record<string, HarnessProbe>, selection: readonly string[]): number {
+  console.log(chalk.cyan(`Probing harnesses (config only): ${selection.join(', ')}`));
+  let failures = 0;
+  for (const id of selection) {
+    const probe = registry[id];
+    if (!probe) {
+      failures++;
+      console.log(chalk.red(`✗ ${id} · no probe registered`));
+      continue;
+    }
+    const inspect = probe.inspect();
+    if (inspect.problems.length > 0) {
+      failures++;
+      console.log(chalk.red(`✗ ${probe.name} · ${formatProblems(inspect.problems)}`));
+    } else {
+      console.log(chalk.green(`✓ ${probe.name} · ${inspect.models.length} models`));
+    }
+  }
+  return failures === 0 ? 0 : 1;
+}
+
+/**
+ * Listing mode: the models each harness could be proved with — its config
+ * models intersected with /v1/models. Runs nothing, so it never prints a
+ * green check: a check means "a real headless run came back through the
+ * proxy". When /v1/models is unreadable it shows the config models instead.
+ */
+function reportLikelyModels(
+  registry: Record<string, HarnessProbe>,
+  selection: readonly string[],
+  served: readonly string[] | null,
+): void {
+  console.log(chalk.cyan(`Likely models per harness: ${selection.join(', ')}`));
+  if (served === null) {
+    console.log(chalk.yellow('! could not read /v1/models — model cross-check skipped'));
+  }
+  for (const id of selection) {
+    const probe = registry[id];
+    if (!probe) {
+      console.log(chalk.red(`✗ ${id} · no probe registered`));
+      continue;
+    }
+    const inspect = probe.inspect();
+    if (inspect.problems.length > 0) {
+      console.log(chalk.red(`✗ ${probe.name} · ${formatProblems(inspect.problems)}`));
+      continue;
+    }
+    if (served === null) {
+      console.log(`${probe.name} · config models: ${inspect.models.join(', ')}`);
+      continue;
+    }
+    const likely = servableModels(inspect.models, served);
+    console.log(likely.length > 0
+      ? `${probe.name} · likely models: ${likely.join(', ')}`
+      : chalk.yellow(`${probe.name} · no model served by the proxy is listed in its config: ${inspect.models.join(', ')}`));
+  }
+}
+
+interface PinnedProbeRun {
+  readonly registry: Record<string, HarnessProbe>;
+  readonly selection: readonly string[];
+  readonly model: string;
+  readonly port: number;
+  readonly exec: HarnessExec;
+  readonly servedModels: () => Promise<string[] | null>;
+  readonly healthCheck: (port: number) => Promise<boolean>;
+  readonly now: () => number;
+}
+
+/** `--model <id>` / positional: the end-to-end run for a pinned model. */
+async function runPinnedProbes(run: PinnedProbeRun): Promise<number> {
+  console.log(chalk.cyan(`Probing harnesses: ${run.selection.join(', ')}`));
+  if (!(await run.healthCheck(run.port))) {
+    const reason = `proxy not reachable at http://127.0.0.1:${run.port}`;
+    for (const id of run.selection) {
+      console.log(chalk.red(`✗ ${id} · ${reason}`));
+    }
+    return 1;
+  }
+  const served = await run.servedModels();
+  if (served === null) {
+    console.log(chalk.yellow('! could not read /v1/models — model cross-check skipped'));
+  }
+  let failures = 0;
+  for (const id of run.selection) {
+    const probe = run.registry[id];
+    if (!probe) {
+      failures++;
+      console.log(chalk.red(`✗ ${id} · no probe registered`));
+      continue;
+    }
+    const attempt = await probeHarness(probe, { model: run.model, exec: run.exec, served, now: run.now });
+    if (attempt.ok) {
+      console.log(chalk.green(`✓ ${probe.name} · ${attempt.modelCount} models · ${attempt.durationMs} ms`));
+    } else {
+      failures++;
+      console.log(chalk.red(`✗ ${probe.name} · ${attempt.reason ?? 'probe failed'}`));
+    }
+  }
+  return failures === 0 ? 0 : 1;
+}
+
 export async function runProbe(options: RunProbeOptions): Promise<number> {
   const registry: Record<string, HarnessProbe> = options.registry ?? createHarnessProbes({ port: options.config.port });
   let selection: readonly string[];
@@ -672,65 +798,33 @@ export async function runProbe(options: RunProbeOptions): Promise<number> {
     }
     selection = resolved.ids;
   }
-  const modelsOnly = options.modelsOnly === true;
-  const exec = options.exec ?? spawnExec;
-  const servedModels = options.servedModels ?? defaultServedModels(options.config.port);
-  const healthCheck = options.healthCheck ?? defaultHealthCheck;
-  const now = options.now ?? Date.now;
 
   if (selection.length === 0) {
     console.log(chalk.dim('No harnesses enabled — nothing to probe. Run `saros-proxy configharness` to enable one.'));
     return 0;
   }
 
-  console.log(chalk.cyan(`Probing harnesses${modelsOnly ? ' (config only)' : ''}: ${selection.join(', ')}`));
+  if (options.modelsOnly === true) {
+    return reportConfigOnly(registry, selection);
+  }
 
-  if (!modelsOnly && !(await healthCheck(options.config.port))) {
-    const reason = `proxy not reachable at http://127.0.0.1:${options.config.port}`;
-    for (const id of selection) {
-      console.log(chalk.red(`✗ ${id} · ${reason}`));
-    }
+  const servedModels = options.servedModels ?? defaultServedModels(options.config.port);
+  const listOnly = options.listOnly === true;
+  if (listOnly || options.modelOverride === undefined) {
+    reportLikelyModels(registry, selection, await servedModels());
+    if (listOnly) return 0;
+    console.log(chalk.cyan('Pick one and run: saros-proxy probe --model <id>'));
     return 1;
   }
 
-  let served: string[] | null = null;
-  if (!modelsOnly) {
-    served = await servedModels();
-    if (served === null) {
-      console.log(chalk.yellow('! could not read /v1/models — model cross-check skipped'));
-    }
-  }
-
-  let failures = 0;
-  for (const id of selection) {
-    const probe = registry[id];
-    if (!probe) {
-      failures++;
-      console.log(chalk.red(`✗ ${id} · no probe registered`));
-      continue;
-    }
-    if (modelsOnly) {
-      const inspect = probe.inspect();
-      if (inspect.problems.length > 0) {
-        failures++;
-        console.log(chalk.red(`✗ ${probe.name} · ${formatProblems(inspect.problems)}`));
-      } else {
-        console.log(chalk.green(`✓ ${probe.name} · ${inspect.models.length} models`));
-      }
-      continue;
-    }
-    const attempt = await probeHarness(probe, {
-      modelOverride: options.modelOverride,
-      exec,
-      served,
-      now,
-    });
-    if (attempt.ok) {
-      console.log(chalk.green(`✓ ${probe.name} · ${attempt.modelCount} models · ${attempt.durationMs} ms`));
-    } else {
-      failures++;
-      console.log(chalk.red(`✗ ${probe.name} · ${attempt.reason ?? 'probe failed'}`));
-    }
-  }
-  return failures === 0 ? 0 : 1;
+  return runPinnedProbes({
+    registry,
+    selection,
+    model: options.modelOverride,
+    port: options.config.port,
+    exec: options.exec ?? spawnExec,
+    servedModels,
+    healthCheck: options.healthCheck ?? defaultHealthCheck,
+    now: options.now ?? Date.now,
+  });
 }

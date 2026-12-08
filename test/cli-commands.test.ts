@@ -255,7 +255,7 @@ describe('CLI: probe subcommand', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
-    mockParseProbeArgs.mockReturnValue({ modelsOnly: false, help: false });
+    mockParseProbeArgs.mockReturnValue({ modelsOnly: false, listOnly: false, help: false });
   });
 
   it('delegates to runProbe with the configured port', async () => {
@@ -270,6 +270,46 @@ describe('CLI: probe subcommand', () => {
     expect(mockRunProbe).toHaveBeenCalledWith({
       config: { port: 4000 },
       modelsOnly: false,
+      listOnly: false,
+      modelOverride: undefined,
+    });
+  });
+
+  it('prefers an explicit --port over the configured port', async () => {
+    process.argv = ['node', 'saros-proxy', 'probe', '--port', '4500'];
+    vi.resetModules();
+    mockLoadConfig.mockReturnValue({ port: 3000 });
+    mockParseProbeArgs.mockReturnValue({ modelsOnly: false, listOnly: false, help: false, portValue: 4500 });
+    mockRunProbe.mockResolvedValue(0);
+    mockProcessExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(import('../src/index.js')).rejects.toThrow('process.exit(0)');
+    expect(mockRunProbe).toHaveBeenCalledWith({
+      config: { port: 4500 },
+      modelsOnly: false,
+      listOnly: false,
+      modelOverride: undefined,
+    });
+  });
+
+  it('prefers an explicit --port over the YAML fallback when loadConfig fails', async () => {
+    process.argv = ['node', 'saros-proxy', 'probe', '--port', '4500'];
+    vi.resetModules();
+    mockLoadConfig.mockImplementation(() => {
+      throw new Error('no config');
+    });
+    mockReadConfigPort.mockReturnValue(3000);
+    mockParseProbeArgs.mockReturnValue({ modelsOnly: false, listOnly: false, help: false, portValue: 4500 });
+    mockRunProbe.mockResolvedValue(0);
+    mockProcessExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(import('../src/index.js')).rejects.toThrow('process.exit(0)');
+    expect(mockRunProbe).toHaveBeenCalledWith({
+      config: { port: 4500 },
+      modelsOnly: false,
+      listOnly: false,
       modelOverride: undefined,
     });
   });
@@ -289,18 +329,19 @@ describe('CLI: probe subcommand', () => {
     expect(mockRunProbe).toHaveBeenCalledWith({
       config: { port: 4500 },
       modelsOnly: false,
+      listOnly: false,
       modelOverride: undefined,
     });
   });
 
   it('falls back to the default port only when the YAML has none', async () => {
-    process.argv = ['node', 'saros-proxy', 'probe', '--models', 'glm-5.3'];
+    process.argv = ['node', 'saros-proxy', 'probe', '--models', 'fake-model-a'];
     vi.resetModules();
     mockLoadConfig.mockImplementation(() => {
       throw new Error('no config');
     });
     mockReadConfigPort.mockReturnValue(undefined);
-    mockParseProbeArgs.mockReturnValue({ modelsOnly: true, help: false, model: 'glm-5.3' });
+    mockParseProbeArgs.mockReturnValue({ modelsOnly: true, listOnly: false, help: false, model: 'fake-model-a' });
     mockRunProbe.mockResolvedValue(0);
     mockProcessExit();
     vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -309,7 +350,26 @@ describe('CLI: probe subcommand', () => {
     expect(mockRunProbe).toHaveBeenCalledWith({
       config: { port: 3000 },
       modelsOnly: true,
-      modelOverride: 'glm-5.3',
+      listOnly: false,
+      modelOverride: 'fake-model-a',
+    });
+  });
+
+  it('passes --list through to runProbe', async () => {
+    process.argv = ['node', 'saros-proxy', 'probe', '--list'];
+    vi.resetModules();
+    mockLoadConfig.mockReturnValue({ port: 4000 });
+    mockParseProbeArgs.mockReturnValue({ modelsOnly: false, listOnly: true, help: false });
+    mockRunProbe.mockResolvedValue(0);
+    mockProcessExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(import('../src/index.js')).rejects.toThrow('process.exit(0)');
+    expect(mockRunProbe).toHaveBeenCalledWith({
+      config: { port: 4000 },
+      modelsOnly: false,
+      listOnly: true,
+      modelOverride: undefined,
     });
   });
 
