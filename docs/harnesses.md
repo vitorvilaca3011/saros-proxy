@@ -122,7 +122,7 @@ The model list written to each harness comes from the live provider catalogs (op
 2. **Headless run** — a real non-interactive run answers through the proxy: minimal prompt `Reply with exactly: ok`, 120 s timeout, with the exact model id you passed. A model that is not listed in the harness config fails with `model "<id>" is not listed in the harness config`.
 3. **Model cross-check** — every model the harness lists is served by `/v1/models`. Ids with an `@provider` suffix (e.g. `vendor/model@commandcode`) are exempt: the proxy strips the suffix and routes them in chat, but the catalog never lists them.
 
-Without a model, `probe` runs nothing: it lists, per enabled harness, the likely models — the intersection of the models that harness's config lists and the ones `/v1/models` serves — and exits 1 telling you to pick one. `--list` prints the same list and exits 0. A green `✓` only ever appears after a real headless run.
+Without a model, `probe` runs nothing: it lists, per enabled harness, the likely models — the harness-config models that `/v1/models` also serves, plus ids with an `@provider` suffix (they route in chat and never appear in `/v1/models`) — and exits 1 telling you to pick one. `--list` prints the same list and exits 0. In the listing and end-to-end modes a green `✓` only appears after a real headless run; `--models` is the declared exception and prints its `✓` from config inspection alone.
 
 ```bash
 saros-proxy probe                  # list the likely models per harness and exit 1 (nothing runs)

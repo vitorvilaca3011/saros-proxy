@@ -149,8 +149,46 @@ function checkBaseUrl(baseUrl: string | null, port: number): string[] {
     : [`baseUrl points at port ${urlPort}, proxy runs on ${port}`];
 }
 
-/** Flags that consume the next argument as their value. */
-const VALUE_FLAGS: Record<string, true> = { '--model': true, '--port': true };
+/** Mutable parse state, rendered into ProbeArgs only at the end. */
+interface ProbeParseState {
+  model?: string;
+  modelsOnly: boolean;
+  listOnly: boolean;
+  help: boolean;
+  portValue?: number;
+}
+
+/** One argv entry's effect: an error, a consumed value, or neither. */
+interface ArgStep {
+  readonly error?: string;
+  /** The following argv entry was consumed as this flag's value. */
+  readonly consumeNext?: boolean;
+}
+
+/** Flags without a value. */
+const BOOLEAN_FLAGS: Record<string, (state: ProbeParseState) => void> = {
+  '--models': (state) => { state.modelsOnly = true; },
+  '--list': (state) => { state.listOnly = true; },
+  '--help': (state) => { state.help = true; },
+  '-h': (state) => { state.help = true; },
+};
+
+/**
+ * Flags that consume the next argv entry. A handler returns an error message
+ * instead of mutating on invalid input, so a bad value never gets dropped.
+ */
+const VALUE_FLAGS: Record<string, (state: ProbeParseState, value: string) => string | undefined> = {
+  '--model': (state, value) => {
+    if (state.model !== undefined) return 'only one model may be given';
+    state.model = value;
+    return undefined;
+  },
+  '--port': (state, value) => {
+    if (!isValidPort(value)) return 'flag --port requires a valid port';
+    state.portValue = Number(value);
+    return undefined;
+  },
+};
 
 export interface ProbeArgs {
   readonly model?: string;
@@ -162,54 +200,71 @@ export interface ProbeArgs {
   readonly portValue?: number;
 }
 
+/** Applies one argv entry; `next` is only read by value flags. */
+function applyArg(state: ProbeParseState, arg: string, next: string | undefined): ArgStep {
+  const booleanFlag = BOOLEAN_FLAGS[arg];
+  if (booleanFlag !== undefined) {
+    booleanFlag(state);
+    return {};
+  }
+  if (arg.startsWith('--model=')) return applyInlineModel(state, arg);
+  const valueFlag = VALUE_FLAGS[arg];
+  if (valueFlag !== undefined) return applyValuedFlag(state, arg, valueFlag, next);
+  return applyPositional(state, arg);
+}
+
+function applyInlineModel(state: ProbeParseState, arg: string): ArgStep {
+  const value = arg.slice('--model='.length);
+  if (value.length === 0) return { error: 'flag --model requires a value' };
+  const error = VALUE_FLAGS['--model'](state, value);
+  return error === undefined ? {} : { error };
+}
+
+function applyValuedFlag(
+  state: ProbeParseState,
+  arg: string,
+  handler: (state: ProbeParseState, value: string) => string | undefined,
+  next: string | undefined,
+): ArgStep {
+  if (next === undefined || next.startsWith('--')) return { error: `flag ${arg} requires a value` };
+  const error = handler(state, next);
+  return error === undefined ? { consumeNext: true } : { error };
+}
+
+function applyPositional(state: ProbeParseState, arg: string): ArgStep {
+  if (arg.startsWith('--')) return { error: `unknown flag: ${arg}` };
+  if (state.model !== undefined) return { error: 'only one model may be given' };
+  state.model = arg;
+  return {};
+}
+
+function parseFailure(state: ProbeParseState, error: string): ProbeArgs {
+  return { modelsOnly: state.modelsOnly, listOnly: state.listOnly, help: state.help, error };
+}
+
 /**
  * Parse `probe` argv. Flag values are never mistaken for the model id
- * (`probe --port 3000` used to pin model "3000"), and unknown flags fail
- * loudly instead of silently running a full probe. `--config` and `--host`
- * are unknown on purpose: they were accepted and ignored before.
+ * (`probe --port 3000` used to pin model "3000"), and unknown or invalid
+ * values fail loudly instead of silently running against another port or
+ * model. `--config` and `--host` are unknown on purpose: they were accepted
+ * and ignored before.
  */
 export function parseProbeArgs(args: readonly string[]): ProbeArgs {
-  let model: string | undefined;
-  let modelsOnly = false;
-  let listOnly = false;
-  let help = false;
-  let portValue: number | undefined;
-  const fail = (error: string): ProbeArgs => ({ modelsOnly, listOnly, help, error });
+  const state: ProbeParseState = { modelsOnly: false, listOnly: false, help: false };
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === '--models') { modelsOnly = true; continue; }
-    if (arg === '--list') { listOnly = true; continue; }
-    if (arg === '--help' || arg === '-h') { help = true; continue; }
-    if (arg.startsWith('--model=')) {
-      const value = arg.slice('--model='.length);
-      if (value.length === 0) return fail('flag --model requires a value');
-      if (model !== undefined) return fail('only one model may be given');
-      model = value;
-      continue;
-    }
-    if (VALUE_FLAGS[arg] === true) {
-      const value = args[++i];
-      if (value === undefined || value.startsWith('--')) return fail(`flag ${arg} requires a value`);
-      if (arg === '--port' && isValidPort(value)) portValue = Number(value);
-      if (arg === '--model') {
-        if (model !== undefined) return fail('only one model may be given');
-        model = value;
-      }
-      continue;
-    }
-    if (arg.startsWith('--')) return fail(`unknown flag: ${arg}`);
-    if (model !== undefined) return fail('only one model may be given');
-    model = arg;
+    const step = applyArg(state, args[i], args[i + 1]);
+    if (step.error !== undefined) return parseFailure(state, step.error);
+    if (step.consumeNext === true) i++;
   }
-  if (listOnly && (modelsOnly || model !== undefined)) {
-    return fail('flag --list cannot be combined with a model or --models');
+  if (state.listOnly && (state.modelsOnly || state.model !== undefined)) {
+    return parseFailure(state, 'flag --list cannot be combined with a model or --models');
   }
   return {
-    modelsOnly,
-    listOnly,
-    help,
-    ...(model !== undefined ? { model } : {}),
-    ...(portValue !== undefined ? { portValue } : {}),
+    modelsOnly: state.modelsOnly,
+    listOnly: state.listOnly,
+    help: state.help,
+    ...(state.model !== undefined ? { model: state.model } : {}),
+    ...(state.portValue !== undefined ? { portValue: state.portValue } : {}),
   };
 }
 

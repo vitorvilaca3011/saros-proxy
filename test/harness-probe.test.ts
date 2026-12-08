@@ -780,14 +780,19 @@ describe('runProbe() — model discovery', () => {
 
   it('still names inspect problems and unknown harnesses while listing', async () => {
     const result = await runProbeWith({
-      registry: { fake: fakeProbe({ inspect: () => ({ baseUrl: null, models: [], problems: ['provider is not configured'] }) }) },
-      selection: ['fake', 'ghost'],
+      registry: {
+        fake: fakeProbe({ inspect: () => ({ baseUrl: null, models: [], problems: ['provider is not configured'] }) }),
+        healthy: fakeProbe({ name: 'healthy', inspect: () => ({ baseUrl: null, models: [MODEL_A], problems: [] }) }),
+      },
+      selection: ['fake', 'healthy', 'ghost'],
       modelOverride: undefined,
       listOnly: true,
     });
     expect(result.exitCode).toBe(0);
     expect(result.output).toContain('✗ fake · provider is not configured');
+    expect(result.output).toContain('healthy · likely models: fake-model-a');
     expect(result.output).toContain('✗ ghost · no probe registered');
+    expect(result.output).not.toContain('✓');
     expect(result.exec).not.toHaveBeenCalled();
   });
 });
@@ -977,14 +982,19 @@ describe('parseProbeArgs()', () => {
     expect(parseProbeArgs(['--model=']).error).toContain('requires a value');
   });
 
-  it('captures a valid --port value for the fallback', () => {
+  it('accepts a valid --port and rejects an invalid one instead of dropping it', () => {
     expect(parseProbeArgs(['--port', '4500']).portValue).toBe(4500);
-    expect(parseProbeArgs(['--port', 'nope']).portValue).toBeUndefined();
+    const invalid = parseProbeArgs(['--port', 'nope']);
+    expect(invalid.error).toBe('flag --port requires a valid port');
+    expect(invalid.portValue).toBeUndefined();
+    expect(parseProbeArgs(['--port', '']).error).toBe('flag --port requires a valid port');
+    expect(parseProbeArgs(['--port', '70000']).error).toBe('flag --port requires a valid port');
   });
 
   it('detects --models and --help', () => {
     expect(parseProbeArgs(['--models'])).toMatchObject({ modelsOnly: true, help: false });
     expect(parseProbeArgs(['--help'])).toMatchObject({ help: true, modelsOnly: false });
+    expect(parseProbeArgs(['-h'])).toMatchObject({ help: true, modelsOnly: false });
   });
 });
 
