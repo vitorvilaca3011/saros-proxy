@@ -20,10 +20,10 @@ jobs:
         env:
           HEAD_REF: ${{ github.head_ref }}
         run: |
-          # dev is the default branch, so Dependabot security updates open
-          # against dev. This exception covers a standalone dependabot/* PR
-          # against master (for example one opened before the migration); port
-          # that change to dev by hand afterwards.
+          # master is the default branch, so Dependabot security updates open
+          # against master. This exception lets those land where the published
+          # code lives; the fix must still reach dev through a normal PR, or the
+          # next release would drop it.
           case "$HEAD_REF" in
             dev|release/*|dependabot/*) exit 0 ;;
           esac
