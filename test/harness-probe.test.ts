@@ -996,6 +996,16 @@ describe('parseProbeArgs()', () => {
     expect(parseProbeArgs(['--help'])).toMatchObject({ help: true, modelsOnly: false });
     expect(parseProbeArgs(['-h'])).toMatchObject({ help: true, modelsOnly: false });
   });
+
+  it('treats Object.prototype keys as positional model ids, not flags', () => {
+    const names = ['valueOf', '__proto__', 'constructor', 'hasOwnProperty', 'toString'];
+    for (const name of names) {
+      const positional = parseProbeArgs([name]);
+      expect(positional, name).toMatchObject({ model: name });
+      expect(positional.error, name).toBeUndefined();
+      expect(parseProbeArgs(['--models', name]), name).toMatchObject({ modelsOnly: true, model: name });
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

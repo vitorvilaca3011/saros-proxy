@@ -200,16 +200,18 @@ export interface ProbeArgs {
   readonly portValue?: number;
 }
 
-/** Applies one argv entry; `next` is only read by value flags. */
+/**
+ * Applies one argv entry; `next` is only read by value flags. Only own keys
+ * count as flags: inherited names (`toString`, `__proto__`, `valueOf`) are
+ * valid positional model ids, never flags.
+ */
 function applyArg(state: ProbeParseState, arg: string, next: string | undefined): ArgStep {
-  const booleanFlag = BOOLEAN_FLAGS[arg];
-  if (booleanFlag !== undefined) {
-    booleanFlag(state);
+  if (Object.hasOwn(BOOLEAN_FLAGS, arg)) {
+    BOOLEAN_FLAGS[arg](state);
     return {};
   }
   if (arg.startsWith('--model=')) return applyInlineModel(state, arg);
-  const valueFlag = VALUE_FLAGS[arg];
-  if (valueFlag !== undefined) return applyValuedFlag(state, arg, valueFlag, next);
+  if (Object.hasOwn(VALUE_FLAGS, arg)) return applyValuedFlag(state, arg, VALUE_FLAGS[arg], next);
   return applyPositional(state, arg);
 }
 
