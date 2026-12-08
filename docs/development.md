@@ -77,17 +77,30 @@ test/
 
 ## Branch model
 
-`dev` is the default branch and the one feature work merges into. `master` is the
-published branch: it receives a merge of `dev`, of a `release/*` branch, or of a
-leftover `dependabot/*` pull request opened against it (the guard allows those;
-port the change to `dev` afterwards). The only thing that publishes is a `v*` tag
-on a commit that is already on `master`.
+`master` is the default branch and the published one: it is what the repository page
+shows and what installs come from. `dev` is the integration/test branch and the one
+feature work merges into. A release is a merge of `dev` (through `release/X.Y.Z`) into
+`master`; the only thing that publishes is a `v*` tag on a commit that is already on
+`master`.
 
 Two layers enforce that: the **Release flow guard** job (its own workflow, so a
-docs-only pull request still reports it) fails any PR into `master` whose head is
-not `dev`, `release/*` or `dependabot/*`; and a repository ruleset requires a pull
+docs-only pull request still reports it) fails any PR into `master` whose head is not
+`dev`, `release/*` or `dependabot/*`; and a repository ruleset requires a pull
 request on `master`, makes that guard a required check, and blocks force-pushes
 and deletion.
+
+Because `master` is the default branch, two pieces of repository traffic land there
+instead of on `dev`:
+
+- **Dependabot security updates** always target the default branch, whatever
+  `target-branch` says in `dependabot.yml` (`target-branch` only steers version
+  updates). A security fix therefore opens against `master`; merge it there **and**
+  bring the same fix into `dev`. The merge itself will not undo it, but a `dev` that
+  never saw the fix keeps the vulnerable dependency, and the next release touches the
+  same lines and conflicts — a conflict resolved the wrong way is how the fix is lost.
+- **A pull request opened without an explicit base** defaults to `master` and, unless
+  its head is `dev`, `release/*` or `dependabot/*`, is rejected by the guard. Open
+  feature PRs with `--base dev`: `gh pr create --base dev`.
 
 1. Branch off `dev`, not `master`:
    `git checkout dev && git pull && git checkout -b feat/my-feature`

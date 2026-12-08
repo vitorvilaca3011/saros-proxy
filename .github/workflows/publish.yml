@@ -23,8 +23,9 @@ jobs:
         with:
           fetch-depth: 0 # ancestry check needs master's history, not a shallow clone
       - name: Require the tagged commit to be on master
-        # master only receives merges from dev or release/*. A tag pushed from
-        # anywhere else must not publish.
+        # master receives merges from dev, release/* and dependabot/* (security
+        # updates target the default branch). A tag pushed from anywhere else
+        # must not publish.
         run: |
           git fetch --no-tags origin master
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
