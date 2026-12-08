@@ -116,20 +116,23 @@ The model list written to each harness comes from the live provider catalogs (op
 
 ## Proving a harness end to end (`saros-proxy probe`)
 
-`configharness`/`sync-models` write the config; `probe` proves it works. For every enabled harness it checks, in order:
+`configharness`/`sync-models` write the config; `probe` proves it works. The model is never assumed: running `probe` with `--model <id>` (or a positional id) checks, in order:
 
 1. **Config** — the file exists, parses, and its `saros-proxy` provider points at the proxy's port.
-2. **Headless run** — a real non-interactive run answers through the proxy: minimal prompt `Reply with exactly: ok`, 120 s timeout, model `deepseek-v4.1-flash` unless a model id is passed.
+2. **Headless run** — a real non-interactive run answers through the proxy: minimal prompt `Reply with exactly: ok`, 120 s timeout, with the exact model id you passed. A model that is not listed in the harness config fails with `model "<id>" is not listed in the harness config`.
 3. **Model cross-check** — every model the harness lists is served by `/v1/models`. Ids with an `@provider` suffix (e.g. `vendor/model@commandcode`) are exempt: the proxy strips the suffix and routes them in chat, but the catalog never lists them.
 
+Without a model, `probe` runs nothing: it lists, per enabled harness, the likely models — the harness-config models that `/v1/models` also serves, plus ids with an `@provider` suffix (they route in chat and never appear in `/v1/models`) — and exits 1 telling you to pick one. `--list` prints the same list and exits 0. In the listing and end-to-end modes a green `✓` only appears after a real headless run; `--models` is the declared exception and prints its `✓` from config inspection alone.
+
 ```bash
-saros-proxy probe                  # every enabled harness, full end-to-end
+saros-proxy probe                  # list the likely models per harness and exit 1 (nothing runs)
+saros-proxy probe --list           # the same list, exit 0 (nothing runs)
 saros-proxy probe --models         # config inspection only (zero requests)
-saros-proxy probe glm-5.3          # pin the model used for the headless run (or --model glm-5.3)
+saros-proxy probe glm-5.4          # pin the model used for the headless run (or --model glm-5.4)
 saros-proxy probe --help           # usage, without probing
 ```
 
-Output is one line per harness — `✓ omp · 99 models · 812 ms` or `✗ dsh · binary not found: dsh` — and the exit code is 0 only when every harness passed. The proxy is checked first (`/health`): when it is down, every harness fails with `proxy not reachable` and no binary is executed. An unreadable `/v1/models` downgrades the cross-check to a warning instead of failing the run. A missing harness binary is a named failure (`binary not found: <name>`), never a crash. `--port`/`--config` values are never mistaken for the model id; unknown flags are rejected. A corrupt `harnesses.json` or an unknown harness id is an error (exit 1), never "nothing to probe". The headless exec launches the harness binary directly, so on Windows npm-installed `.cmd` shims cannot be probed (run it on Linux/WSL, or install native binaries); the probe's dsh overlay is a per-run 0700 directory holding a 0600 file with routing fields only, removed after the run.
+Output of a pinned run is one line per harness — `✓ omp · 99 models · 812 ms` or `✗ dsh · binary not found: dsh` — and the exit code is 0 only when every harness passed. The proxy is checked first (`/health`): when it is down, every harness fails with `proxy not reachable` and no binary is executed. An unreadable `/v1/models` downgrades the cross-check to a warning instead of failing the run. A missing harness binary is a named failure (`binary not found: <name>`), never a crash. `--port` always wins over the port in `config.yaml`; `--config` and `--host` are rejected as unknown flags. A corrupt `harnesses.json` or an unknown harness id is an error (exit 1), never "nothing to probe". The headless exec launches the harness binary directly, so on Windows npm-installed `.cmd` shims cannot be …
 
 The headless command per harness (success = exit 0 with non-empty stdout; what the harness prints is not interpreted):
 

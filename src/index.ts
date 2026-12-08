@@ -236,8 +236,8 @@ if (subcommand === 'start') {
 } else if (subcommand === 'probe') {
   // Per-harness end-to-end probe (issue #180): every enabled harness must
   // prove it can answer through the running proxy. `--models` restricts to
-  // a config-only inspection (zero requests); a positional argument or
-  // --model pins the model used for the headless run.
+  // a config-only inspection (zero requests); --list or a missing --model
+  // only lists the likely models (config ∩ /v1/models) and runs nothing.
   const args = process.argv.slice(3);
   const parsed = parseProbeArgs(args);
   if (parsed.error !== undefined) {
@@ -248,17 +248,20 @@ if (subcommand === 'start') {
     printHelp();
     process.exit(0);
   }
-  let port: number;
+  let configPort: number;
   try {
-    port = loadConfig().port;
+    configPort = loadConfig().port;
   } catch {
-    // Key/secret validation failed, but --port or the YAML may still name
-    // the port: the probe does not need API keys, only the proxy address.
-    port = parsed.portValue ?? readConfigPort() ?? DEFAULT_PORT;
+    // Key/secret validation failed, but the YAML may still name the port:
+    // the probe does not need API keys, only the proxy address.
+    configPort = readConfigPort() ?? DEFAULT_PORT;
   }
+  // An explicit --port wins over the configured port, readable config or not.
+  const port = parsed.portValue ?? configPort;
   const exitCode = await runProbe({
     config: { port },
     modelsOnly: parsed.modelsOnly,
+    listOnly: parsed.listOnly,
     modelOverride: parsed.model,
   });
   process.exit(exitCode);
