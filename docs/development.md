@@ -94,11 +94,13 @@ instead of on `dev`:
 
 - **Dependabot security updates** always target the default branch, whatever
   `target-branch` says in `dependabot.yml` (`target-branch` only steers version
-  updates). A security fix therefore opens against `master`; merge it there and then
-  bring the same fix into `dev`, or the next release reverts it.
-- **A pull request opened without an explicit base** defaults to `master` and is
-  rejected by the guard. Always open feature PRs with `--base dev`:
-  `gh pr create --base dev`.
+  updates). A security fix therefore opens against `master`; merge it there **and**
+  bring the same fix into `dev`. The merge itself will not undo it, but a `dev` that
+  never saw the fix keeps the vulnerable dependency, and the next release touches the
+  same lines and conflicts — a conflict resolved the wrong way is how the fix is lost.
+- **A pull request opened without an explicit base** defaults to `master` and, unless
+  its head is `dev`, `release/*` or `dependabot/*`, is rejected by the guard. Open
+  feature PRs with `--base dev`: `gh pr create --base dev`.
 
 1. Branch off `dev`, not `master`:
    `git checkout dev && git pull && git checkout -b feat/my-feature`

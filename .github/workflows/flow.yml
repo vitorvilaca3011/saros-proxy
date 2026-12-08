@@ -21,9 +21,9 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
         run: |
           # master is the default branch, so Dependabot security updates open
-          # against master. This exception lets those land where the published
-          # code lives; the fix must still reach dev through a normal PR, or the
-          # next release would drop it.
+          # against master. Any dependabot/* head is allowed, not only security
+          # updates: the fix still has to reach dev through a normal PR, or dev
+          # keeps the vulnerable dependency and the next release conflicts on it.
           case "$HEAD_REF" in
             dev|release/*|dependabot/*) exit 0 ;;
           esac
