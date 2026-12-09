@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-08
+
+### Added
+
+- **`saros-proxy probe` proves every enabled harness end to end** (issue #180). For each harness in the `configharness` selection it checks the config exists, parses, and points the `saros-proxy` provider at the proxy port; runs a real headless prompt through the proxy; and cross-checks the harness's model list against `/v1/models` (`@provider` ids exempt). One `✓ <harness> · N models · T ms` line per harness; exit 1 names every failure. `--models` inspects configs only (zero requests); a positional model or `--model <id>` pins the headless model; `--port` always overrides the configured port and unknown flags are rejected. A corrupt `harnesses.json` or unknown harness id exits 1 instead of a false green. The dsh overlay is a per-run 0600 file with routing fields only, removed afterwards.
+- **`saros-proxy probe-models`** now carries the per-model capability probe (liveness, reasoning, tool calling, 7-day cache) that `probe` used to run.
+
+### Changed
+
+- **`saros-proxy probe` no longer assumes a model.** Without `--model` (or a positional id) it runs no harness at all: it lists, per enabled harness, the harness-config models that `/v1/models` also serves plus ids with an `@provider` suffix (they route in chat and never appear in `/v1/models`), then exits 1 with `saros-proxy probe --model <id>` so you can pick one. `--list` prints the same list and exits 0. In the listing and end-to-end modes a green `✓` only appears after a real headless run; `--models` remains the declared exception and prints its `✓` from config inspection alone. The hard-coded `HARNESS_PROBE_MODEL` is gone from `src/`.
+- **`probe --port` always applies.** An explicit `--port` now wins over the port in `config.yaml`; before, it was only honoured when the config failed to load, so `probe --port 4500` silently probed the YAML port. An invalid value is now a parse error (`flag --port requires a valid port`, exit 1) instead of being dropped.
+- **Breaking CLI change:** `probe` requires `--model <id>`/a positional id to run, or `--list` to inspect: a bare `saros-proxy probe` now exits 1 after listing the likely models instead of probing a hard-coded model — except with an empty selection (`{"harnesses":[]}`), which still prints `No harnesses enabled` and exits 0.
+- **Breaking CLI change:** `probe --config <path>` and `probe --host <host>` are rejected with `unknown flag`. Both were accepted and ignored — they only kept their value from being read as a model id — and never appeared in `--help`.
+- **Breaking CLI change:** `probe <model-id>` no longer runs the capability probe (it now pins the model for the harness end-to-end run); use `probe-models <model-id>` for the old behavior.
+- **Bundled model catalogue refreshed from models.dev.** Added `glm-5.4`, `minimax-m4`, `ergo-1.0`, `inkling-2-small`, `beam-contributor`, `beam-contributor:free`, `flint-v1.1:free`, `subq-savant-1.4`, `subq-savant-1.4-free` and `tinsel-alpha:free`; `beam-free` became `beam-contributor`, `flint-v1.0:free` became `flint-v1.1:free`, and `hy3` is no longer served. The daemon merges additively on seed, so a model removed from the bundle stays in an existing `~/.config/saros/models.json`.
+
 ## [1.5.1] - 2026-12-04
 
 ### Fixed
@@ -942,7 +958,8 @@ First stable release. The public surface — the `/v1/*` and `/zen/go/v1/*` rout
 - Hop-by-hop header sanitization
 - Non-root Docker user
 
-[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.4.0...v1.4.1

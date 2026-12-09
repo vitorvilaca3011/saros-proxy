@@ -37,6 +37,7 @@ import {
 import { probeModel } from './model-probe.js';
 import { getCachedProbe, setCachedProbe } from './probe-cache.js';
 import type { ModelProbe } from './probe-cache.js';
+import { parseProbeArgs, readConfigPort, runProbe } from './cli/harness-probe.js';
 import { loadModelsCatalog } from './models-catalog.js';
 import { getVersion } from './cli/overview.js';
 import { runSecretCommand } from './cli/secret.js';
@@ -233,6 +234,40 @@ if (subcommand === 'start') {
   }
   process.exit(configured.every((entry) => entry.result.success) ? 0 : 1);
 } else if (subcommand === 'probe') {
+  // Per-harness end-to-end probe (issue #180): every enabled harness must
+  // prove it can answer through the running proxy. `--models` restricts to
+  // a config-only inspection (zero requests); --list or a missing --model
+  // only lists the likely models (config ∩ /v1/models) and runs nothing.
+  const args = process.argv.slice(3);
+  const parsed = parseProbeArgs(args);
+  if (parsed.error !== undefined) {
+    console.error(chalk.red(`✗ ${parsed.error}`));
+    process.exit(1);
+  }
+  if (parsed.help) {
+    printHelp();
+    process.exit(0);
+  }
+  let configPort: number;
+  try {
+    configPort = loadConfig().port;
+  } catch {
+    // Key/secret validation failed, but the YAML may still name the port:
+    // the probe does not need API keys, only the proxy address.
+    configPort = readConfigPort() ?? DEFAULT_PORT;
+  }
+  // An explicit --port wins over the configured port, readable config or not.
+  const port = parsed.portValue ?? configPort;
+  const exitCode = await runProbe({
+    config: { port },
+    modelsOnly: parsed.modelsOnly,
+    listOnly: parsed.listOnly,
+    modelOverride: parsed.model,
+  });
+  process.exit(exitCode);
+} else if (subcommand === 'probe-models') {
+  // Model-capability probe (moved here from `probe`): liveness, reasoning
+  // and tool calling for the opencode config's models, cached for 7 days.
   let probeConfig: ProxyConfig;
   try {
     probeConfig = loadConfig();

@@ -19,7 +19,8 @@ Commands:
   sync-models                                Sync new models from upstream into enabled harnesses
   sync-upstream                              Deprecated alias for sync-models
   configharness [omp|ohmypi] [pi] [oc|opencode] [dsh]  Enable and configure harnesses (--remove <h> / --clear to disable)
-  probe [model-id]                           Test model capabilities (liveness, reasoning, tools)
+  probe [--list|--models] [--model <id>]     List the likely models and exit 1 without a model (--list: exit 0); --model/[id] proves the harnesses; --port <port> overrides the config
+  probe-models [model-id]                    Test model capabilities (liveness, reasoning, tools)
   usage                                      Show per-key quota usage and most-used models
   update [--check] [--yes] [--force]         Update a global npm, pnpm or yarn install and restart the proxy
   secret set                                 Store the encryption passphrase in the OS secret store

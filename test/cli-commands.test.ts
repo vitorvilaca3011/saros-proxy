@@ -36,6 +36,9 @@ const mockAutostartStatus = vi.hoisted(() => vi.fn());
 const mockCheckForUpdate = vi.hoisted(() => vi.fn());
 const mockRunUpdateCommand = vi.hoisted(() => vi.fn());
 const mockCreateProxyApp = vi.hoisted(() => vi.fn());
+const mockRunProbe = vi.hoisted(() => vi.fn());
+const mockParseProbeArgs = vi.hoisted(() => vi.fn());
+const mockReadConfigPort = vi.hoisted(() => vi.fn());
 
 vi.mock('../src/config.js', () => ({
   loadConfig: mockLoadConfig,
@@ -90,6 +93,11 @@ vi.mock('../src/model-probe.js', () => ({
 vi.mock('../src/probe-cache.js', () => ({
   getCachedProbe: mockGetCachedProbe,
   setCachedProbe: mockSetCachedProbe,
+}));
+vi.mock('../src/cli/harness-probe.js', () => ({
+  runProbe: mockRunProbe,
+  parseProbeArgs: mockParseProbeArgs,
+  readConfigPort: mockReadConfigPort,
 }));
 vi.mock('../src/proxy.js', () => ({
   createProxyApp: mockCreateProxyApp,
@@ -246,10 +254,167 @@ describe('CLI: sync-models subcommand', () => {
 describe('CLI: probe subcommand', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.clearAllMocks();
+    mockParseProbeArgs.mockReturnValue({ modelsOnly: false, listOnly: false, help: false });
+  });
+
+  it('delegates to runProbe with the configured port', async () => {
+    process.argv = ['node', 'saros-proxy', 'probe'];
+    vi.resetModules();
+    mockLoadConfig.mockReturnValue({ port: 4000 });
+    mockRunProbe.mockResolvedValue(0);
+    mockProcessExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(import('../src/index.js')).rejects.toThrow('process.exit(0)');
+    expect(mockRunProbe).toHaveBeenCalledWith({
+      config: { port: 4000 },
+      modelsOnly: false,
+      listOnly: false,
+      modelOverride: undefined,
+    });
+  });
+
+  it('prefers an explicit --port over the configured port', async () => {
+    process.argv = ['node', 'saros-proxy', 'probe', '--port', '4500'];
+    vi.resetModules();
+    mockLoadConfig.mockReturnValue({ port: 3000 });
+    mockParseProbeArgs.mockReturnValue({ modelsOnly: false, listOnly: false, help: false, portValue: 4500 });
+    mockRunProbe.mockResolvedValue(0);
+    mockProcessExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(import('../src/index.js')).rejects.toThrow('process.exit(0)');
+    expect(mockRunProbe).toHaveBeenCalledWith({
+      config: { port: 4500 },
+      modelsOnly: false,
+      listOnly: false,
+      modelOverride: undefined,
+    });
+  });
+
+  it('prefers an explicit --port over the YAML fallback when loadConfig fails', async () => {
+    process.argv = ['node', 'saros-proxy', 'probe', '--port', '4500'];
+    vi.resetModules();
+    mockLoadConfig.mockImplementation(() => {
+      throw new Error('no config');
+    });
+    mockReadConfigPort.mockReturnValue(3000);
+    mockParseProbeArgs.mockReturnValue({ modelsOnly: false, listOnly: false, help: false, portValue: 4500 });
+    mockRunProbe.mockResolvedValue(0);
+    mockProcessExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(import('../src/index.js')).rejects.toThrow('process.exit(0)');
+    expect(mockRunProbe).toHaveBeenCalledWith({
+      config: { port: 4500 },
+      modelsOnly: false,
+      listOnly: false,
+      modelOverride: undefined,
+    });
+  });
+
+  it('reads the port from the YAML when loadConfig fails on keys', async () => {
+    process.argv = ['node', 'saros-proxy', 'probe'];
+    vi.resetModules();
+    mockLoadConfig.mockImplementation(() => {
+      throw new Error('No valid API keys configured');
+    });
+    mockReadConfigPort.mockReturnValue(4500);
+    mockRunProbe.mockResolvedValue(0);
+    mockProcessExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(import('../src/index.js')).rejects.toThrow('process.exit(0)');
+    expect(mockRunProbe).toHaveBeenCalledWith({
+      config: { port: 4500 },
+      modelsOnly: false,
+      listOnly: false,
+      modelOverride: undefined,
+    });
+  });
+
+  it('falls back to the default port only when the YAML has none', async () => {
+    process.argv = ['node', 'saros-proxy', 'probe', '--models', 'fake-model-a'];
+    vi.resetModules();
+    mockLoadConfig.mockImplementation(() => {
+      throw new Error('no config');
+    });
+    mockReadConfigPort.mockReturnValue(undefined);
+    mockParseProbeArgs.mockReturnValue({ modelsOnly: true, listOnly: false, help: false, model: 'fake-model-a' });
+    mockRunProbe.mockResolvedValue(0);
+    mockProcessExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(import('../src/index.js')).rejects.toThrow('process.exit(0)');
+    expect(mockRunProbe).toHaveBeenCalledWith({
+      config: { port: 3000 },
+      modelsOnly: true,
+      listOnly: false,
+      modelOverride: 'fake-model-a',
+    });
+  });
+
+  it('passes --list through to runProbe', async () => {
+    process.argv = ['node', 'saros-proxy', 'probe', '--list'];
+    vi.resetModules();
+    mockLoadConfig.mockReturnValue({ port: 4000 });
+    mockParseProbeArgs.mockReturnValue({ modelsOnly: false, listOnly: true, help: false });
+    mockRunProbe.mockResolvedValue(0);
+    mockProcessExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(import('../src/index.js')).rejects.toThrow('process.exit(0)');
+    expect(mockRunProbe).toHaveBeenCalledWith({
+      config: { port: 4000 },
+      modelsOnly: false,
+      listOnly: true,
+      modelOverride: undefined,
+    });
+  });
+
+  it('prints help and exits 0 without probing on --help', async () => {
+    process.argv = ['node', 'saros-proxy', 'probe', '--help'];
+    vi.resetModules();
+    mockParseProbeArgs.mockReturnValue({ modelsOnly: false, help: true });
+    mockProcessExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(import('../src/index.js')).rejects.toThrow('process.exit(0)');
+    expect(mockRunProbe).not.toHaveBeenCalled();
+  });
+
+  it('exits 1 on a parser error without probing', async () => {
+    process.argv = ['node', 'saros-proxy', 'probe', '--bogus'];
+    vi.resetModules();
+    mockParseProbeArgs.mockReturnValue({ modelsOnly: false, help: false, error: 'unknown flag: --bogus' });
+    mockProcessExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(import('../src/index.js')).rejects.toThrow('process.exit(1)');
+    expect(mockRunProbe).not.toHaveBeenCalled();
+  });
+
+  it('propagates the exit code from runProbe', async () => {
+    process.argv = ['node', 'saros-proxy', 'probe'];
+    vi.resetModules();
+    mockLoadConfig.mockReturnValue({ port: 3000 });
+    mockRunProbe.mockResolvedValue(1);
+    mockProcessExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(import('../src/index.js')).rejects.toThrow('process.exit(1)');
+  });
+});
+
+describe('CLI: probe-models subcommand', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('with no models in opencode.json — exits 1 with message', async () => {
-    process.argv = ['node', 'saros-proxy', 'probe'];
+    process.argv = ['node', 'saros-proxy', 'probe-models'];
     vi.resetModules();
     mockLoadConfig.mockReturnValue({});
     mockGetModelsFromConfig.mockReturnValue([]);
@@ -261,7 +426,7 @@ describe('CLI: probe subcommand', () => {
   });
 
   it('with model ID not in opencode.json — exits 1', async () => {
-    process.argv = ['node', 'saros-proxy', 'probe', 'nonexistent-model'];
+    process.argv = ['node', 'saros-proxy', 'probe-models', 'nonexistent-model'];
     vi.resetModules();
     mockLoadConfig.mockReturnValue({});
     mockGetModelsFromConfig.mockReturnValue(['real-model']);
