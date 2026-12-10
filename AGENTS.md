@@ -113,13 +113,6 @@ src/
 - Error messages should be descriptive for CLI output
 - YAML config keys: `port`, `upstream`, `requestTimeoutMs`, `keys`, `allowedOrigins`
 
-## Files NOT to Delete
-
-These are gitignored but needed locally:
-- `config.yaml` — Active proxy configuration
-- `api_keys.txt` — API key reference
-- `.codenomad/`, `.slim/` — Tool session artifacts
-
 ## Working Rules for Agents
 
 These apply to every agent working on this repository, not only to whoever wrote the change.
@@ -157,11 +150,10 @@ These apply to every agent working on this repository, not only to whoever wrote
 
 ### Code quality
 
-- **TDD** when developing; **DRY**, **KISS**, **YAGNI**, **SOLID** starting with **SRP**; readability first.
+- **TDD** when developing;
+- **DRY**, **SOLID** starting with **SRP**; readability first.
 - Comment complex logic only, and only about what the code does — never about local task numbering.
-- After editing a file, run that file's unit tests (`npx vitest run test/<file>.test.ts`) and confirm the behaviour is unchanged.
-- Prefer async APIs; be careful with race conditions in unit tests.
+- After editing a file/piece of logic, run that file's unit tests (`npx vitest run test/<file>.test.ts`) and confirm the behaviour is unchanged.
 - Extract a method when a pattern repeats inside a file; extract a helper module when it repeats across files.
 - Limits: cognitive complexity ≤ 15 (target < 10), cyclomatic complexity < 10, nesting ≤ 3 levels, functions aiming under 30 lines.
 - File order is high level to low level: variables (imports, constructors, module state), then the high-level methods that compose the logic, then the low-level methods with the decisions documented. `#region` blocks are welcome where the language supports them; name each one after the file's own context, never "High level methods".
-- Tests never carry real data (PANs, real names, postal codes): use obviously fake fixtures.
