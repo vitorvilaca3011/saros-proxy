@@ -13,7 +13,7 @@ coding harnesses that use it (OpenCode, oh-my-pi, pi, dsh).
 - **Test:** Vitest 5.x with `@vitest/coverage-v8` (95% thresholds)
 - **Build:** `tsc` → `dist/` (no bundler)
 - **Binaries:** `saros-proxy` (`dist/index.js`) and `saros-proxy-setup` (`dist/cli/setup.js`)
-- **State:** `config.yaml`, `token-usage.json`, `model-stats.json` and `probe-cache.json` live in the OS config dir (`~/.config/saros` on Linux, `%LOCALAPPDATA%\saros` on Windows). There is no database.
+- **State:** `config.yaml`, `token-usage.json`, `model-stats.json`, `probe-cache.json`, `harnesses.json` (which harnesses to sync) and `models.json` (the catalog snapshot used by `configharness`) live in the OS config dir (`~/.config/saros` on Linux, `%LOCALAPPDATA%\saros` on Windows). There is no database.
 
 ## Commands
 
@@ -26,31 +26,37 @@ coding harnesses that use it (OpenCode, oh-my-pi, pi, dsh).
 | Coverage | `npm run coverage` (gate: 95% lines, branches, functions and statements) |
 | Setup wizard | `npm run setup` |
 | Refresh model catalog | `npm run models:refresh [-- --dry-run\|--check\|--allow-shrink]` |
-| Docker | `npm run docker:build` / `docker:run` / `docker:test` |
+| Docker image | `npm run docker:build` / `docker:run` |
+| Docker suites | `npm run test:docker` (vitest file) / `docker:test` (compose service) |
 | E2E (each builds first) | `npm run test:e2e`, `test:lifecycle`, `test:install`, `test:model-e2e`, `test:live-model` |
-| Packaged npm tarball | `npm run test:npm` |
-| Source install | `npm run test:source` |
+| Packaged npm tarball | `RUN_NPM_SMOKE=1 npm run test:npm` |
+| Source install | `RUN_SOURCE_SMOKE=1 npm run test:source` |
 
 `npm run lint` type-checks `scripts/` as well: a helper script that stops
 compiling fails the gate even though no test imports it.
+
+The live suites are gated by environment on purpose and exit 0 with every test
+skipped when the gate is missing: `RUN_NPM_SMOKE=1` (npm registry),
+`RUN_SOURCE_SMOKE=1` (a real `npm ci`) and `SAROS_LIVE_E2E=1` + `SAROS_LIVE_API_KEY`
+(a live model call). A green run without the gate proves nothing.
 
 ## Running Tests
 
 `npx vitest run` works from any invocation (terminal, VS Code, bash tool) — see
 "Vitest Hanging on Windows" below for the pool choice that makes this possible.
 
-- `npx vitest run` — default suite: 65 files, 1918 passed + 10 skipped in ~10 s (measured 2026/12/11)
+- `npx vitest run` — default suite: 65 files, 1918 passed + 10 skipped in ~10-11 s (measured 2026/12/11)
 - `npx vitest run test/proxy-logic.test.ts` — single file
 - `npx vitest run -t "pattern"` — filter by test name
 - `tsc --noEmit` (`npm run lint`) works fine from the bash tool for type checking
 - `vitest.config.ts` excludes `dist/` (no double run of the compiled tree) and the four process-spawning suites — `install.e2e`, `model-e2e`, `live-model.e2e`, `lifecycle.e2e` — which run through their `npm run test:*` scripts because they need a build and real child processes.
-- Coverage excludes `src/index.ts`, `src/cli/setup.ts`, `src/cli/daemon.ts` and `src/firefox-cookies.ts`: process-lifecycle and TTY paths whose mocks would test the mocks, not the code.
+- Coverage excludes `src/index.ts`, `src/cli/setup.ts` and `src/cli/daemon.ts`: process-lifecycle and TTY paths whose mocks would test the mocks, not the code.
 
 ### Test Structure
 
 - `test/setup-env.ts` — points the Saros config dir at a per-file temp dir before any `src/*` module is evaluated.
 - `test/env-isolation.ts` — shared save/restore of env vars for suites that mutate them.
-- `test/global-teardown.ts` — forces `process.exit(0)` after 1 s to prevent Windows hanging.
+- `test/global-teardown.ts` — Windows only: forces `process.exit(process.exitCode ?? 0)` 5 s after the run; on POSIX vitest exits on its own.
 - `test/fixtures/tls/` — self-signed certificate for the HTTPS upstream tests.
 - Suites are named after the module they cover (`config.test.ts`, `token-usage.test.ts`, `model-stats.test.ts`, `secrets-*.test.ts`, `harness-*.test.ts`, ...). The cross-cutting ones are `proxy-logic.test.ts` (selection + circuit breaker), `proxy.test.ts` and `api-endpoints.test.ts` (HTTP surface), `routing.test.ts` / `affinity-routing.test.ts` / `endpoint-affinity.test.ts` (provider routing), `cli-commands.test.ts` (CLI dispatch) and `llm-instructions.test.ts` (the documentation contract — see the docs map below).
 
@@ -62,7 +68,7 @@ src/
   proxy.ts            — Hono app: routes, CORS, rate limit, forwarding, SSE, failover
   proxy-logic.ts      — Pure logic: key selection, circuit breaker
   config.ts           — YAML/env/CLI config loading, validation, OS config dirs
-  constants.ts        — Every default and magic number
+  constants.ts        — Shared defaults and magic numbers
   logger.ts           — Pino setup + key masking; log-redact.ts scrubs credential shapes
   debug-buffer.ts     — Ring buffer behind GET /debug/recent
   usage-client.ts     — Quota polling per provider (windows, entitlement 403s)
@@ -72,7 +78,7 @@ src/
   models-dev.ts       — models.dev canonical metadata reader
   models-fetcher.ts   — Upstream /models fetch + cache
   models-refresh.ts   — Deterministic generator behind npm run models:refresh
-  models-sync.ts      — Adds new upstream models to the enabled harness configs
+  models-sync.ts      — Adds missing upstream models to opencode.json
   model-ladder.ts     — Conservative reasoning-effort ladder
   model-probe.ts      — Capability probe runner; probe-cache.ts caches the results
   key-encryption.ts   — AES-256-GCM + scrypt for `enc:scrypt:` keys
@@ -86,7 +92,7 @@ src/
     index.ts          — Registry, extractKeys(), identifyKey()
   secrets/
     source.ts         — Where the passphrase comes from (SAROS_PASSPHRASE, OS store)
-    envelope.ts       — Passphrase envelope for secrets at rest
+    envelope.ts       — `enc:v1:` envelope for secrets at rest
     boot.ts           — Boot-time resolution and the structured boot log line
   cli/
     setup.ts          — Interactive setup wizard (testProxy exported for tests)
@@ -106,6 +112,7 @@ src/
     harness-state.ts  — Read-only state of each harness config file
     harness-models.ts — Shared model-shape helpers for omp/pi
     harness-probe.ts  — End-to-end proof per enabled harness (`probe`)
+    config-shape.ts   — Small guards shared by the harness config writers
     opencode-config.ts / omp-config.ts / pi-config.ts / dsh-config.ts — one writer per harness
     ui.ts             — @clack/prompts wrapper
 ```
@@ -116,16 +123,16 @@ HTTP surface: `GET /health`, `GET /debug/recent`, `GET /v1/models`,
 
 ### Key Design Decisions
 
-- **Config:** YAML in the OS config dir, validated at startup. Backup created on re-setup. Keys may be plaintext or sealed (`enc:scrypt:`); the passphrase comes from `SAROS_PASSPHRASE` or the OS secret store (`saros-proxy secret set`), never from the YAML.
+- **Config:** YAML in the OS config dir, validated at startup. Backup created on re-setup. Keys may be plaintext or sealed in the `enc:v1:` envelope; the passphrase comes from `SAROS_PASSPHRASE`, the OS secret store (`saros-proxy secret set`) or a TTY prompt, never from the YAML. Legacy `enc:scrypt:` values still open with `OPENCODE_GO_ENCRYPTION_KEY`.
 - **Rotation:** Usage-weighted by the tightest quota window (5-hour 20%, weekly 50%, monthly 100% of the monthly allowance); `docs/architecture.md` carries the formula and the CommandCode cap inference.
 - **Failover:** Retries the next healthy key with automatic fallback on errors.
 - **Circuit breaker:** Per-key cooldown on 401/429/5xx. Lazy re-enable on next request.
 - **Streaming:** Detects `text/event-stream` responses and pipes chunks with failover.
-- **Token accounting:** Each forwarded response's `usage` (final SSE chunk for streams, top-level object otherwise) is booked per key label in `src/token-usage.ts` and persisted to `<config dir>/token-usage.json` with debounced atomic writes (mirrors `model-stats.ts`). Streaming requests get `stream_options.include_usage` injected when the provider advertises `supportsStreamUsage` and the client didn't set the option itself. Upstreams may repeat the same counts on several chunks (CommandCode: finish chunk + trailing usage-only chunk), so a stream is booked exactly once, preferring the usage-only chunk (`choices: []`).
+- **Token accounting:** Each forwarded response's `usage` (final SSE chunk for streams, top-level object otherwise) is booked per key label in `src/token-usage.ts` and persisted to `<config dir>/token-usage.json` with debounced atomic writes (mirrors `model-stats.ts`). Streaming requests get `stream_options.include_usage` injected when the provider advertises `supportsStreamUsage` and the client didn't set the option itself. Upstreams split or repeat the counts across chunks (Anthropic sends prompt tokens on `message_start`, CommandCode repeats `usage`), so the fields are merged per field by the largest value and the stream is booked once at the end.
 - **Session headers:** `KeyProvider.sessionHeader` (OpenCode-Go: `x-opencode-session`, required live — 400 `MissingSessionID` otherwise) is forwarded when the client sends it and derived from the conversation (model + first user turn, system prompt excluded) when it doesn't. Body prep for one attempt happens in a single JSON pass (`prepareOutboundRequest` in `proxy.ts`).
 - **Entitlement gating:** the usage refresh also classifies 403s that mean "account has no plan for this provider" (`src/usage-client.ts:isEntitlementError` — opencode-go `EntitlementError`, commandcode `upgrade_required`). Such keys get `entitled = false` in `ProxyState` (`setKeyEntitlement`) and are skipped by selection without touching the circuit breaker; a later refresh that returns usage flips them back. `/health` exposes `entitledCount`.
 - **Key identification:** `oc_sk_…` is minted only by OpenCode-Go → definitive `yes` without a network probe; `user_…` → CommandCode; legacy `sk-…` is shared between providers, so it stays ambiguous and identification falls back to the live read-only smoke test. Validation, paste extraction and `inferProvider` accept all three prefixes.
-- **Harness config:** `configharness` writes one file per harness — `opencode.jsonc`, omp `models.yml`, pi `models.json`, dsh `cordis.patch.yml` — and `sync-models` only inserts catalog models that are missing there. `probe` proves each enabled harness end to end.
+- **Harness config:** `configharness` writes one file per harness — `opencode.jsonc`, omp `models.yml`, pi `models.json`, dsh `cordis.patch.yml` — and rewrites that provider's model list from the catalog; `sync-models` only adds upstream ids missing from `opencode.json`. `probe` proves each enabled harness end to end.
 - **Model catalog:** `assets/models.json` is generated. Do not hand-edit it: `npm run models:refresh` merges models.dev metadata with the live catalogs, and the Models refresh workflow regenerates it weekly with a data-only PR into `dev`.
 - **Security:** CORS origin whitelist, HTTPS-only upstream, key filtering (min 20 chars; `oc_sk_`, `sk-` or `user_` prefix).
 - **Rate limiting:** Via `hono-rate-limiter` middleware.
@@ -139,11 +146,12 @@ never runs them; `npm run lint` does type-check them.
 |---|---|---|
 | `refresh-models.ts` | Regenerates `assets/models.json` from models.dev + the live provider catalogs. `--check` prints the diff and exits 1 on drift, `--dry-run` writes nothing, `--allow-shrink` accepts losing more than half the models. | `npm run models:refresh [-- --check]` |
 | `live-proxy-e2e.ts` | Starts the real proxy with a real CommandCode key and sends one chat completion (spends ~1 token). | `CC_KEY=… npx tsx scripts/live-proxy-e2e.ts` |
-| `live-alias-check.ts` | Two-key pool (opencode-go + commandcode): checks the `/models` key-count annotation and that an OpenCode-named id routed to the CommandCode key is rewritten to the native id. | `OC_KEY=… CC_KEY=… npx tsx scripts/live-alias-check.ts` |
-| `live-identify-check.ts` | Exercises paste extraction and live key identification against a real key. | `CC_KEY=… npx tsx scripts/live-identify-check.ts` |
+| `live-alias-check.ts` | Two-key pool (opencode-go + commandcode): checks the `/models` key-count annotation and that an OpenCode-named id routed to the CommandCode key is rewritten to the native id (it also sends one chat completion). | `OC_KEY=… CC_KEY=… npx tsx scripts/live-alias-check.ts` |
+| `live-identify-check.ts` | Exercises paste extraction and live key identification; the probes are read-only, no quota spent. | `CC_KEY=… npx tsx scripts/live-identify-check.ts` |
 
-The three `live-*` scripts hit real APIs and spend quota — they diagnose a
-provider, they never gate a change.
+The `live-*` scripts hit real APIs: `live-proxy-e2e` and `live-alias-check`
+spend quota, `live-identify-check` only reads. They diagnose a provider, they
+never gate a change.
 
 ## Documentation Map
 
@@ -155,7 +163,7 @@ step with the code — several are the only place a rule is written down.
 - `docs/providers.md` and `docs/commandcode-research.md` — provider shapes and the measured CommandCode payloads.
 - `docs/harnesses.md` — what `configharness` writes for each client.
 - `docs/security.md`, `docs/logging.md`, `docs/troubleshooting.md`, `docs/usage.md`, `docs/development.md`, `docs/difficulties.md`.
-- `docs/LLM_INSTRUCTIONS.md` — the prompt a user pastes into their own assistant. `test/llm-instructions.test.ts` pins its JSON question block, the `configharness` flag table and every `saros-proxy <subcommand>` it names. A command removed from `printHelp()`, an option renamed in the wizard or a missing config key fails that test: change the doc and the test together.
+- `docs/LLM_INSTRUCTIONS.md` — the prompt a user pastes into their own assistant. `test/llm-instructions.test.ts` pins its literals: the JSON question block, the section 2.6 `configharness` table, the config option names and every `saros-proxy <subcommand>` it mentions, checked against `printHelp()`. It does not read the wizard, so a renamed flag only fails once the doc changes: change doc and test together.
 
 ## Known Issues & Gotchas
 
@@ -169,7 +177,7 @@ step with the code — several are the only place a rule is written down.
 
 - Vitest's default `'forks'` pool hangs on Windows because tinypool fork workers don't shut down cleanly — they hold stdio pipes open, so the bash tool's pipe capture never returns.
 - **Fix:** `pool: 'vmThreads'` in `vitest.config.ts` (runs tests in a VM context backed by `worker_threads`, no OS-level process boundary to leak handles).
-- **Also kept:** `globalSetup` with `teardown()` that calls `process.exit(0)` after 1s delay — belt-and-suspenders for the rare edge case.
+- **Also kept:** `globalSetup`/`teardown()` that, on Windows only, forces `process.exit(process.exitCode ?? 0)` after 5 s — an unconditional exit raced the v8 coverage serialization and reported partial coverage.
 - **Also:** `closeAllConnections()` on HTTP servers before `server.close()` to kill keep-alive sockets.
 - `dist/` is excluded from vitest to prevent running tests twice (`.js` + `.ts`).
 
@@ -204,7 +212,7 @@ step with the code — several are the only place a rule is written down.
 - No `any` unless absolutely necessary
 - Prefer `const` over `let`
 - Error messages should be descriptive for CLI output
-- YAML config keys: `port`, `host`, `upstreamBaseUrl`, `upstreams`, `circuitBreakerThreshold`, `circuitBreakerCooldownMs`, `requestTimeoutMs`, `allowedOrigins`, `keys`. Defaults live in `src/constants.ts`; the reference is `docs/configuration.md`.
+- YAML config keys: `port`, `host`, `upstreamBaseUrl`, `upstreams`, `circuitBreakerThreshold`, `circuitBreakerCooldownMs`, `requestTimeoutMs`, `allowedOrigins`, `keys`. Most defaults live in `src/constants.ts`; `circuitBreakerThreshold` defaults to 3 in `config.ts`. The reference is `docs/configuration.md`.
 
 ## Working Rules for Agents
 
