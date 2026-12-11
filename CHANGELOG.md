@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`saros-proxy setup` now seals keys as `enc:v1:` envelopes and points at `SAROS_PASSPHRASE`.** Configs with legacy `enc:scrypt:` keys still open with `OPENCODE_GO_ENCRYPTION_KEY`.
+
 ## [1.6.0] - 2026-12-08
 
 ### Added

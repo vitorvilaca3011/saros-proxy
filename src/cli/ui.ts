@@ -83,8 +83,8 @@ export function printConfigSummary(
 
   if (encryptionEnabled && !envSaved) {
     log.warn('Your API keys are encrypted.');
-    info('Set OPENCODE_GO_ENCRYPTION_KEY before starting:');
-    console.log(chalk.dim('    $ export OPENCODE_GO_ENCRYPTION_KEY="your-master-key"'));
+    info('Set SAROS_PASSPHRASE before starting:');
+    console.log(chalk.dim('    $ export SAROS_PASSPHRASE="your-master-key"'));
     console.log(chalk.dim('    $ npm run dev'));
   }
 }
