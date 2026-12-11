@@ -39,6 +39,7 @@ import {
   type SetupConfig,
   type SetupOptions,
 } from '../src/cli/setup.js';
+import { decryptValue } from '../src/secrets/envelope.js';
 
 // ---------------------------------------------------------------------------
 // Hoisted mocks (must be at top level per Vitest)
@@ -783,6 +784,48 @@ describe('Non-interactive Setup', () => {
         noEncryption: true,
       });
       expect(errors).toHaveLength(0);
+    });
+  });
+
+  describe('encryption', () => {
+    it('writes the enc:v1 envelope and documents SAROS_PASSPHRASE', async () => {
+      const passphrase = 'setup-test-passphrase-1234567890';
+      const plaintext = 'sk-test-key-12345678901';
+      const originalArgv = process.argv;
+      process.argv = [
+        'node',
+        'setup',
+        '--non-interactive',
+        '--keys', `main:${plaintext}`,
+        '--encryption-key', passphrase,
+        '--no-smoke-test',
+        '--no-opencode-config',
+        '--quiet',
+        '--config', tmpDir,
+      ];
+
+      try {
+        await setup(tmpDir, true);
+      } finally {
+        process.argv = originalArgv;
+      }
+
+      const raw = readFileSync(join(tmpDir, 'config.yaml'), 'utf-8');
+      const parsed = parseYaml(raw) as {
+        keys: Array<{ label: string; key: string }>;
+      };
+
+      // The envelope binds the ciphertext to the label; opening it with the
+      // same label proves the AAD matches what the config loader passes.
+      expect(parsed.keys[0].key).toMatch(/^enc:v1:/);
+      expect(decryptValue(parsed.keys[0].key, passphrase, 'main')).toEqual({
+        ok: true,
+        value: plaintext,
+      });
+
+      expect(raw).toContain('SAROS_PASSPHRASE');
+      expect(raw).not.toContain('OPENCODE_GO_ENCRYPTION_KEY');
+      expect(raw).not.toContain('enc:scrypt:');
     });
   });
 });

@@ -174,7 +174,7 @@ saros-proxy setup --non-interactive \
   --no-smoke-test
 
 # 4. Set the env var permanently
-$env:OPENCODE_GO_ENCRYPTION_KEY = Get-Content /tmp/encryption-key.txt
+$env:SAROS_PASSPHRASE = Get-Content /tmp/encryption-key.txt
 ```
 
 **Important:** Never use `--encryption-key` on the command line — it appears in `ps` output and shell history. Always use `--encryption-key-file`.

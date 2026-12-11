@@ -127,7 +127,8 @@ describe('ui.ts', () => {
       expect(mockLog.warn).toHaveBeenCalledWith('Your API keys are encrypted.');
       expect(consoleSpy).toHaveBeenCalled();
       const consoleOutput = consoleSpy.mock.calls.map((c: unknown[]) => String(c[0])).join(' ');
-      expect(consoleOutput).toContain('OPENCODE_GO_ENCRYPTION_KEY');
+      expect(consoleOutput).toContain('SAROS_PASSPHRASE');
+      expect(consoleOutput).not.toContain('OPENCODE_GO_ENCRYPTION_KEY');
     });
 
     it('does not print env warning when envSaved=true', () => {
