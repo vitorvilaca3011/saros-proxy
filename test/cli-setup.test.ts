@@ -40,6 +40,7 @@ import {
   type SetupOptions,
 } from '../src/cli/setup.js';
 import { decryptValue } from '../src/secrets/envelope.js';
+import { loadConfig } from '../src/config.js';
 
 // ---------------------------------------------------------------------------
 // Hoisted mocks (must be at top level per Vitest)
@@ -815,13 +816,27 @@ describe('Non-interactive Setup', () => {
         keys: Array<{ label: string; key: string }>;
       };
 
-      // The envelope binds the ciphertext to the label; opening it with the
-      // same label proves the AAD matches what the config loader passes.
+      // The envelope binds the ciphertext to the key label; the real loader
+      // must open it with only SAROS_PASSPHRASE in the environment.
       expect(parsed.keys[0].key).toMatch(/^enc:v1:/);
       expect(decryptValue(parsed.keys[0].key, passphrase, 'main')).toEqual({
         ok: true,
         value: plaintext,
       });
+
+      const previousPassphrase = process.env.SAROS_PASSPHRASE;
+      const previousArgv = process.argv;
+      try {
+        process.env.SAROS_PASSPHRASE = passphrase;
+        process.argv = ['node', 'setup'];
+        const loaded = loadConfig(join(tmpDir, 'config.yaml'));
+        expect(loaded.keys[0]).toMatchObject({ label: 'main', encrypted: true });
+        expect(loaded.keys[0].key).toBe(plaintext);
+      } finally {
+        if (previousPassphrase === undefined) delete process.env.SAROS_PASSPHRASE;
+        else process.env.SAROS_PASSPHRASE = previousPassphrase;
+        process.argv = previousArgv;
+      }
 
       expect(raw).toContain('SAROS_PASSPHRASE');
       expect(raw).not.toContain('OPENCODE_GO_ENCRYPTION_KEY');

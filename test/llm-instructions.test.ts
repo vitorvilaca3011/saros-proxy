@@ -491,6 +491,7 @@ describe('LLM Instructions Smoke Test', () => {
         'requestTimeoutMs',
         'allowedOrigins',
         'keys',
+        'SAROS_PASSPHRASE',
         'OPENCODE_GO_ENCRYPTION_KEY',
       ];
       for (const option of options) {

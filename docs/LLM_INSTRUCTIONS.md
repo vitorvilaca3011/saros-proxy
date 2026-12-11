@@ -173,8 +173,8 @@ saros-proxy setup --non-interactive \
   --encryption-key-file /tmp/encryption-key.txt \
   --no-smoke-test
 
-# 4. Set the env var permanently
-$env:SAROS_PASSPHRASE = Get-Content /tmp/encryption-key.txt
+# 4. Persist the passphrase for future sessions (User scope)
+[Environment]::SetEnvironmentVariable('SAROS_PASSPHRASE', (Get-Content /tmp/encryption-key.txt), 'User')
 ```
 
 **Important:** Never use `--encryption-key` on the command line — it appears in `ps` output and shell history. Always use `--encryption-key-file`.

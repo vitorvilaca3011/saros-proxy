@@ -1,8 +1,12 @@
 /**
- * key-encryption.ts — AES-256-GCM encryption for API keys using scrypt KDF.
+ * key-encryption.ts — AES-256-GCM encryption for the legacy API-key format.
  *
  * Uses Node.js built-in crypto module (no external dependencies).
  * Format: enc:scrypt:<salt>:<iv>:<ciphertext>:<authTag>
+ *
+ * Production writers seal the current `enc:v1:` envelope through
+ * src/secrets/envelope.ts. encryptKey() remains the writer for this legacy
+ * format so fixtures and the legacy reader keep a real end-to-end pair.
  */
 
 import { randomBytes, scryptSync, createCipheriv, createDecipheriv } from 'node:crypto';
@@ -14,7 +18,9 @@ const IV_LEN = 12;
 const SCRYPT_OPTS = { N: 16384, r: 8, p: 1 };
 
 /**
- * Encrypt a plaintext API key using AES-256-GCM with scrypt KDF.
+ * Write the legacy `enc:scrypt:` format.
+ * Kept for fixtures and tests: setup and `keys encrypt` use encryptValue()
+ * with the `enc:v1:` envelope instead.
  * Returns format: "enc:scrypt:<salt>:<iv>:<ciphertext>:<authTag>"
  */
 export function encryptKey(plaintext: string, masterKey: string): string {
