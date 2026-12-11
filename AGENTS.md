@@ -2,13 +2,18 @@
 
 ## Project Overview
 
-**saros-proxy** — Predictive multi-account proxy for the OpenCode-Go API. Cycles between accounts before they exhaust.
+**saros-proxy** (Saros) — predictive multi-account proxy for the OpenCode-Go and
+CommandCode APIs. It keeps a pool of API keys, rotates them by remaining quota,
+fails over before a key exhausts, and writes the client configuration of the
+coding harnesses that use it (OpenCode, oh-my-pi, pi, dsh).
 
 - **Language:** TypeScript (ESM, `"type": "module"`)
-- **Runtime:** Node.js >= 20
-- **Framework:** Hono (HTTP), Pino (logging)
-- **Test:** Vitest 4.x
-- **Build:** `tsc` → `dist/`
+- **Runtime:** Node.js >= 22 (`engines` in `package.json`)
+- **HTTP:** Hono + `@hono/node-server`; **CLI:** `@clack/prompts`; **logging:** Pino; **rate limit:** `hono-rate-limiter`
+- **Test:** Vitest 5.x with `@vitest/coverage-v8` (95% thresholds)
+- **Build:** `tsc` → `dist/` (no bundler)
+- **Binaries:** `saros-proxy` (`dist/index.js`) and `saros-proxy-setup` (`dist/cli/setup.js`)
+- **State:** `config.yaml`, `token-usage.json`, `model-stats.json` and `probe-cache.json` live in the OS config dir (`~/.config/saros` on Linux, `%LOCALAPPDATA%\saros` on Windows). There is no database.
 
 ## Commands
 
@@ -16,53 +21,141 @@
 |---|---|
 | Dev server | `npm run dev` |
 | Build | `npm run build` |
-| Type check | `npm run lint` (runs `tsc --noEmit`) |
+| Type check | `npm run lint` (`tsc --noEmit` for `src/`, then `tsc --noEmit -p tsconfig.scripts.json` for `src/` + `scripts/`) |
 | Run tests | `npx vitest run` |
+| Coverage | `npm run coverage` (gate: 95% lines, branches, functions and statements) |
 | Setup wizard | `npm run setup` |
-| Docker build | `npm run docker:build` |
+| Refresh model catalog | `npm run models:refresh [-- --dry-run\|--check\|--allow-shrink]` |
+| Docker | `npm run docker:build` / `docker:run` / `docker:test` |
+| E2E (each builds first) | `npm run test:e2e`, `test:lifecycle`, `test:install`, `test:model-e2e`, `test:live-model` |
+| Packaged npm tarball | `npm run test:npm` |
+| Source install | `npm run test:source` |
+
+`npm run lint` type-checks `scripts/` as well: a helper script that stops
+compiling fails the gate even though no test imports it.
 
 ## Running Tests
 
-`npx vitest run` works from any invocation (terminal, VS Code, bash tool) — see "Vitest Hanging on Windows" below for the pool choice that makes this possible.
+`npx vitest run` works from any invocation (terminal, VS Code, bash tool) — see
+"Vitest Hanging on Windows" below for the pool choice that makes this possible.
 
-- `npx vitest run` — full suite (~8s, 920 tests)
+- `npx vitest run` — default suite: 65 files, 1918 passed + 10 skipped in ~10 s (measured 2026/12/11)
 - `npx vitest run test/proxy-logic.test.ts` — single file
 - `npx vitest run -t "pattern"` — filter by test name
-- VS Code launch configs are in `.vscode/launch.json`
 - `tsc --noEmit` (`npm run lint`) works fine from the bash tool for type checking
+- `vitest.config.ts` excludes `dist/` (no double run of the compiled tree) and the four process-spawning suites — `install.e2e`, `model-e2e`, `live-model.e2e`, `lifecycle.e2e` — which run through their `npm run test:*` scripts because they need a build and real child processes.
+- Coverage excludes `src/index.ts`, `src/cli/setup.ts`, `src/cli/daemon.ts` and `src/firefox-cookies.ts`: process-lifecycle and TTY paths whose mocks would test the mocks, not the code.
 
 ### Test Structure
 
-- `test/proxy-logic.test.ts` — Unit tests for proxy logic (59 tests)
-- `test/e2e.test.ts` — E2E tests with real mock upstream + proxy servers (35 tests)
-- `test/cli-setup.test.ts` — CLI setup wizard tests including smoke tests (46 tests)
-- `test/global-teardown.ts` — Forces `process.exit(0)` after 1s to prevent Windows hanging
+- `test/setup-env.ts` — points the Saros config dir at a per-file temp dir before any `src/*` module is evaluated.
+- `test/env-isolation.ts` — shared save/restore of env vars for suites that mutate them.
+- `test/global-teardown.ts` — forces `process.exit(0)` after 1 s to prevent Windows hanging.
+- `test/fixtures/tls/` — self-signed certificate for the HTTPS upstream tests.
+- Suites are named after the module they cover (`config.test.ts`, `token-usage.test.ts`, `model-stats.test.ts`, `secrets-*.test.ts`, `harness-*.test.ts`, ...). The cross-cutting ones are `proxy-logic.test.ts` (selection + circuit breaker), `proxy.test.ts` and `api-endpoints.test.ts` (HTTP surface), `routing.test.ts` / `affinity-routing.test.ts` / `endpoint-affinity.test.ts` (provider routing), `cli-commands.test.ts` (CLI dispatch) and `llm-instructions.test.ts` (the documentation contract — see the docs map below).
 
 ## Architecture
 
 ```
 src/
-  index.ts          — Entry point, starts the proxy server
-  proxy.ts          — Hono app, middleware, request handling
-  proxy-logic.ts    — Core failover/circuit-breaker logic (pure functions)
-  config.ts         — YAML config loading and validation
-  logger.ts         — Pino logger setup
+  index.ts            — Entry point: CLI dispatch, server startup, graceful shutdown
+  proxy.ts            — Hono app: routes, CORS, rate limit, forwarding, SSE, failover
+  proxy-logic.ts      — Pure logic: key selection, circuit breaker
+  config.ts           — YAML/env/CLI config loading, validation, OS config dirs
+  constants.ts        — Every default and magic number
+  logger.ts           — Pino setup + key masking; log-redact.ts scrubs credential shapes
+  debug-buffer.ts     — Ring buffer behind GET /debug/recent
+  usage-client.ts     — Quota polling per provider (windows, entitlement 403s)
+  token-usage.ts      — Per-key token counters (debounced atomic writes)
+  model-stats.ts      — Per-model request counters (same write strategy)
+  models-catalog.ts   — Loads the bundled assets/models.json
+  models-dev.ts       — models.dev canonical metadata reader
+  models-fetcher.ts   — Upstream /models fetch + cache
+  models-refresh.ts   — Deterministic generator behind npm run models:refresh
+  models-sync.ts      — Adds new upstream models to the enabled harness configs
+  model-ladder.ts     — Conservative reasoning-effort ladder
+  model-probe.ts      — Capability probe runner; probe-cache.ts caches the results
+  key-encryption.ts   — AES-256-GCM + scrypt for `enc:scrypt:` keys
+  validation.ts       — Shared validators (port, HTTPS URL, key shape)
+  version.ts          — One cached read of the installed version
+  providers/
+    types.ts          — KeyProvider abstraction (prefixes, chatBasePath, usage, sessionHeader)
+    opencode-go.ts    — OpenCode-Go adapter (opencode.ai)
+    commandcode.ts    — CommandCode adapter (api.commandcode.ai)
+    infer.ts          — Synchronous key-prefix -> provider inference
+    index.ts          — Registry, extractKeys(), identifyKey()
+  secrets/
+    source.ts         — Where the passphrase comes from (SAROS_PASSPHRASE, OS store)
+    envelope.ts       — Passphrase envelope for secrets at rest
+    boot.ts           — Boot-time resolution and the structured boot log line
   cli/
-    setup.ts        — Interactive CLI setup wizard (exported for testing)
+    setup.ts          — Interactive setup wizard (testProxy exported for tests)
+    help.ts           — Help text; llm-instructions.test.ts checks it against the prompt
+    overview.ts       — Output of the bare `saros-proxy` command
+    daemon.ts         — start/stop/restart/status background daemon
+    autostart.ts      — systemd --user unit / Windows logon entry
+    update.ts         — `saros-proxy update` for npm, pnpm and yarn installs
+    update-check.ts   — Registry version check
+    keys.ts           — `keys add|replace|enable|disable|rm|encrypt`
+    key-state.ts      — Per-key state block shared by the CLI outputs
+    secret.ts         — `secret set|status`
+    usage.ts          — `usage` report
+    port-owner.ts     — Who listens on a port (daemon conflict diagnosis)
+    log-render.ts     — One pino record -> one human CLI line
+    harness-sync.ts   — Harness selection setting + sync orchestrator
+    harness-state.ts  — Read-only state of each harness config file
+    harness-models.ts — Shared model-shape helpers for omp/pi
+    harness-probe.ts  — End-to-end proof per enabled harness (`probe`)
+    opencode-config.ts / omp-config.ts / pi-config.ts / dsh-config.ts — one writer per harness
+    ui.ts             — @clack/prompts wrapper
 ```
+
+HTTP surface: `GET /health`, `GET /debug/recent`, `GET /v1/models`,
+`GET /zen/go/v1/models`, plus the wildcard proxies `/zen/go/v1/*` and `/v1/*`
+(the latter is remapped onto the selected provider's `chatBasePath`).
 
 ### Key Design Decisions
 
-- **Config:** YAML (`config.yaml`), validated at startup. Backup created on re-setup.
-- **Failover:** Round-robin across API keys with automatic fallback on errors.
+- **Config:** YAML in the OS config dir, validated at startup. Backup created on re-setup. Keys may be plaintext or sealed (`enc:scrypt:`); the passphrase comes from `SAROS_PASSPHRASE` or the OS secret store (`saros-proxy secret set`), never from the YAML.
+- **Rotation:** Usage-weighted by the tightest quota window (5-hour 20%, weekly 50%, monthly 100% of the monthly allowance); `docs/architecture.md` carries the formula and the CommandCode cap inference.
+- **Failover:** Retries the next healthy key with automatic fallback on errors.
 - **Circuit breaker:** Per-key cooldown on 401/429/5xx. Lazy re-enable on next request.
 - **Streaming:** Detects `text/event-stream` responses and pipes chunks with failover.
 - **Token accounting:** Each forwarded response's `usage` (final SSE chunk for streams, top-level object otherwise) is booked per key label in `src/token-usage.ts` and persisted to `<config dir>/token-usage.json` with debounced atomic writes (mirrors `model-stats.ts`). Streaming requests get `stream_options.include_usage` injected when the provider advertises `supportsStreamUsage` and the client didn't set the option itself. Upstreams may repeat the same counts on several chunks (CommandCode: finish chunk + trailing usage-only chunk), so a stream is booked exactly once, preferring the usage-only chunk (`choices: []`).
 - **Session headers:** `KeyProvider.sessionHeader` (OpenCode-Go: `x-opencode-session`, required live — 400 `MissingSessionID` otherwise) is forwarded when the client sends it and derived from the conversation (model + first user turn, system prompt excluded) when it doesn't. Body prep for one attempt happens in a single JSON pass (`prepareOutboundRequest` in `proxy.ts`).
 - **Entitlement gating:** the usage refresh also classifies 403s that mean "account has no plan for this provider" (`src/usage-client.ts:isEntitlementError` — opencode-go `EntitlementError`, commandcode `upgrade_required`). Such keys get `entitled = false` in `ProxyState` (`setKeyEntitlement`) and are skipped by selection without touching the circuit breaker; a later refresh that returns usage flips them back. `/health` exposes `entitledCount`.
 - **Key identification:** `oc_sk_…` is minted only by OpenCode-Go → definitive `yes` without a network probe; `user_…` → CommandCode; legacy `sk-…` is shared between providers, so it stays ambiguous and identification falls back to the live read-only smoke test. Validation, paste extraction and `inferProvider` accept all three prefixes.
+- **Harness config:** `configharness` writes one file per harness — `opencode.jsonc`, omp `models.yml`, pi `models.json`, dsh `cordis.patch.yml` — and `sync-models` only inserts catalog models that are missing there. `probe` proves each enabled harness end to end.
+- **Model catalog:** `assets/models.json` is generated. Do not hand-edit it: `npm run models:refresh` merges models.dev metadata with the live catalogs, and the Models refresh workflow regenerates it weekly with a data-only PR into `dev`.
 - **Security:** CORS origin whitelist, HTTPS-only upstream, key filtering (min 20 chars; `oc_sk_`, `sk-` or `user_` prefix).
 - **Rate limiting:** Via `hono-rate-limiter` middleware.
+
+## Scripts
+
+`scripts/` holds manual, live checks. They are not part of the suite and CI
+never runs them; `npm run lint` does type-check them.
+
+| Script | What it does | Run |
+|---|---|---|
+| `refresh-models.ts` | Regenerates `assets/models.json` from models.dev + the live provider catalogs. `--check` prints the diff and exits 1 on drift, `--dry-run` writes nothing, `--allow-shrink` accepts losing more than half the models. | `npm run models:refresh [-- --check]` |
+| `live-proxy-e2e.ts` | Starts the real proxy with a real CommandCode key and sends one chat completion (spends ~1 token). | `CC_KEY=… npx tsx scripts/live-proxy-e2e.ts` |
+| `live-alias-check.ts` | Two-key pool (opencode-go + commandcode): checks the `/models` key-count annotation and that an OpenCode-named id routed to the CommandCode key is rewritten to the native id. | `OC_KEY=… CC_KEY=… npx tsx scripts/live-alias-check.ts` |
+| `live-identify-check.ts` | Exercises paste extraction and live key identification against a real key. | `CC_KEY=… npx tsx scripts/live-identify-check.ts` |
+
+The three `live-*` scripts hit real APIs and spend quota — they diagnose a
+provider, they never gate a change.
+
+## Documentation Map
+
+`README.md` is the front page; the detail lives under `docs/`. Keep them in
+step with the code — several are the only place a rule is written down.
+
+- `docs/architecture.md` — request path, rotation math, streaming, token accounting. Update it when one of those rules changes.
+- `docs/configuration.md` — every config key, its default and its env var.
+- `docs/providers.md` and `docs/commandcode-research.md` — provider shapes and the measured CommandCode payloads.
+- `docs/harnesses.md` — what `configharness` writes for each client.
+- `docs/security.md`, `docs/logging.md`, `docs/troubleshooting.md`, `docs/usage.md`, `docs/development.md`, `docs/difficulties.md`.
+- `docs/LLM_INSTRUCTIONS.md` — the prompt a user pastes into their own assistant. `test/llm-instructions.test.ts` pins its JSON question block, the `configharness` flag table and every `saros-proxy <subcommand>` it names. A command removed from `printHelp()`, an option renamed in the wizard or a missing config key fails that test: change the doc and the test together.
 
 ## Known Issues & Gotchas
 
@@ -75,7 +168,7 @@ src/
 ### Vitest Hanging on Windows
 
 - Vitest's default `'forks'` pool hangs on Windows because tinypool fork workers don't shut down cleanly — they hold stdio pipes open, so the bash tool's pipe capture never returns.
-- **Fix:** `pool: 'vmThreads'` in `vitest.config.ts` (runs tests in a VM context backed by `worker_threads`, no OS-level process boundary to leak handles). Verified: 582/582 tests pass in ~7s with no hang.
+- **Fix:** `pool: 'vmThreads'` in `vitest.config.ts` (runs tests in a VM context backed by `worker_threads`, no OS-level process boundary to leak handles).
 - **Also kept:** `globalSetup` with `teardown()` that calls `process.exit(0)` after 1s delay — belt-and-suspenders for the rare edge case.
 - **Also:** `closeAllConnections()` on HTTP servers before `server.close()` to kill keep-alive sockets.
 - `dist/` is excluded from vitest to prevent running tests twice (`.js` + `.ts`).
@@ -97,10 +190,10 @@ src/
 
 ## Versioning & Releases
 
-**Bump the npm version only for feature or behavioral changes.** Docs-only changes (README, CHANGELOG, comments) merge to `dev` WITHOUT a version bump and WITHOUT publishing to npm.
+**Bump the npm version only for feature or behavioral changes.** Docs-only changes (README, docs, CHANGELOG, comments) merge to `dev` WITHOUT a version bump and WITHOUT publishing to npm.
 
 - Never republish a taken version; check `git tag --list 'v*'` and the npm registry before choosing one. `package.json` and the newest tag stay in lockstep.
-- Pushing a `v*` tag is what publishes (the Publish workflow authenticates with OIDC and refuses a tag that disagrees with `package.json` or whose commit is not on `master`).
+- Pushing a `v*` tag is what publishes: the **Publish** workflow authenticates with OIDC (no `NPM_TOKEN`), attaches provenance, publishes to npmjs.org and mirrors the package to GitHub Packages as `@vitorvilaca3011/saros-proxy`. It refuses a tag that disagrees with `package.json` or whose commit is not on `master`.
 - Feature release: bump `package.json` on `dev` through a PR → `npm run lint` + `npx vitest run` → run the **Cut Release** workflow with the new version (it opens `release/X.Y.Z` → `master`) → merge that PR → `git tag v<x.y.z> && git push origin v<x.y.z>`. Never `npm publish` by hand, never push to `master`, never tag a feature branch.
 - Docs-only: merge to `dev`. No bump, no tag, no publish.
 
@@ -111,7 +204,7 @@ src/
 - No `any` unless absolutely necessary
 - Prefer `const` over `let`
 - Error messages should be descriptive for CLI output
-- YAML config keys: `port`, `upstream`, `requestTimeoutMs`, `keys`, `allowedOrigins`
+- YAML config keys: `port`, `host`, `upstreamBaseUrl`, `upstreams`, `circuitBreakerThreshold`, `circuitBreakerCooldownMs`, `requestTimeoutMs`, `allowedOrigins`, `keys`. Defaults live in `src/constants.ts`; the reference is `docs/configuration.md`.
 
 ## Working Rules for Agents
 
@@ -150,10 +243,11 @@ These apply to every agent working on this repository, not only to whoever wrote
 
 ### Code quality
 
-- **TDD** when developing;
-- **DRY**, **SOLID** starting with **SRP**; readability first.
+- **TDD** when developing; **DRY**, **SOLID** starting with **SRP**; readability first.
 - Comment complex logic only, and only about what the code does — never about local task numbering.
-- After editing a file/piece of logic, run that file's unit tests (`npx vitest run test/<file>.test.ts`) and confirm the behaviour is unchanged.
+- After editing a file or a piece of logic, run that file's unit tests (`npx vitest run test/<file>.test.ts`) and confirm the behaviour is unchanged.
+- Prefer async APIs; be careful with race conditions in unit tests.
 - Extract a method when a pattern repeats inside a file; extract a helper module when it repeats across files.
 - Limits: cognitive complexity ≤ 15 (target < 10), cyclomatic complexity < 10, nesting ≤ 3 levels, functions aiming under 30 lines.
 - File order is high level to low level: variables (imports, constructors, module state), then the high-level methods that compose the logic, then the low-level methods with the decisions documented. `#region` blocks are welcome where the language supports them; name each one after the file's own context, never "High level methods".
+- Tests never carry real credentials or customer data — no live API key, token, PAN, real name or postal code. Tests do use key-shaped strings, but only obviously fake ones (`sk-test…`, `user_testkey…`, `oc_sk_…` with a synthetic body).
