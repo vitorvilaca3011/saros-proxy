@@ -27,7 +27,7 @@ coding harnesses that use it (OpenCode, oh-my-pi, pi, dsh).
 | Setup wizard | `npm run setup` |
 | Refresh model catalog | `npm run models:refresh [-- --dry-run\|--check\|--allow-shrink]` |
 | Docker image | `npm run docker:build` / `docker:run` |
-| Docker suites | `npm run test:docker` (vitest file) / `docker:test` (compose service) |
+| Docker suites | `RUN_DOCKER_SMOKE=1 npm run test:docker` (vitest file) / `docker:test` (compose service) |
 | E2E (each builds first) | `npm run test:e2e`, `test:lifecycle`, `test:install`, `test:model-e2e`, `test:live-model` |
 | Packaged npm tarball | `RUN_NPM_SMOKE=1 npm run test:npm` |
 | Source install | `RUN_SOURCE_SMOKE=1 npm run test:source` |
@@ -37,8 +37,9 @@ compiling fails the gate even though no test imports it.
 
 The live suites are gated by environment on purpose and exit 0 with every test
 skipped when the gate is missing: `RUN_NPM_SMOKE=1` (npm registry),
-`RUN_SOURCE_SMOKE=1` (a real `npm ci`) and `SAROS_LIVE_E2E=1` + `SAROS_LIVE_API_KEY`
-(a live model call). A green run without the gate proves nothing.
+`RUN_SOURCE_SMOKE=1` (a real `npm ci`), `RUN_DOCKER_SMOKE=1` (Docker daemon) and
+`SAROS_LIVE_E2E=1` + `SAROS_LIVE_API_KEY` (a live model call). A green run without
+the gate proves nothing.
 
 ## Running Tests
 
@@ -132,7 +133,7 @@ HTTP surface: `GET /health`, `GET /debug/recent`, `GET /v1/models`,
 - **Session headers:** `KeyProvider.sessionHeader` (OpenCode-Go: `x-opencode-session`, required live — 400 `MissingSessionID` otherwise) is forwarded when the client sends it and derived from the conversation (model + first user turn, system prompt excluded) when it doesn't. Body prep for one attempt happens in a single JSON pass (`prepareOutboundRequest` in `proxy.ts`).
 - **Entitlement gating:** the usage refresh also classifies 403s that mean "account has no plan for this provider" (`src/usage-client.ts:isEntitlementError` — opencode-go `EntitlementError`, commandcode `upgrade_required`). Such keys get `entitled = false` in `ProxyState` (`setKeyEntitlement`) and are skipped by selection without touching the circuit breaker; a later refresh that returns usage flips them back. `/health` exposes `entitledCount`.
 - **Key identification:** `oc_sk_…` is minted only by OpenCode-Go → definitive `yes` without a network probe; `user_…` → CommandCode; legacy `sk-…` is shared between providers, so it stays ambiguous and identification falls back to the live read-only smoke test. Validation, paste extraction and `inferProvider` accept all three prefixes.
-- **Harness config:** `configharness` writes one file per harness — `opencode.jsonc`, omp `models.yml`, pi `models.json`, dsh `cordis.patch.yml` — and rewrites that provider's model list from the catalog; `sync-models` only adds upstream ids missing from `opencode.json`. `probe` proves each enabled harness end to end.
+- **Harness config:** `configharness` writes one file per harness — `opencode.jsonc`, omp `models.yml`, pi `models.json`, dsh `cordis.patch.yml` — and `sync-models` runs the full sync across every enabled harness: pi/omp/dsh get their model list rewritten from the catalog, while the opencode upstream diff only adds ids missing from `opencode.json`. `probe` proves each enabled harness end to end.
 - **Model catalog:** `assets/models.json` is generated. Do not hand-edit it: `npm run models:refresh` merges models.dev metadata with the live catalogs, and the Models refresh workflow regenerates it weekly with a data-only PR into `dev`.
 - **Security:** CORS origin whitelist, HTTPS-only upstream, key filtering (min 20 chars; `oc_sk_`, `sk-` or `user_` prefix).
 - **Rate limiting:** Via `hono-rate-limiter` middleware.
