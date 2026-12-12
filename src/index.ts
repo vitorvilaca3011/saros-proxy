@@ -26,6 +26,7 @@ import { runUpdateCommand } from './cli/update.js';
 import { getDefaultOpencodeConfigPath } from './cli/opencode-config.js';
 import { autostartInstall, autostartUninstall, autostartStatus, type AutostartMethod } from './cli/autostart.js';
 import { checkForUpdate } from './cli/update-check.js';
+import { warmProviderCatalogs, inferProvider } from './providers/index.js';
 import { getModelsFromOpencodeConfig } from './models-sync.js';
 import {
   readHarnessSettings,
@@ -417,6 +418,9 @@ if (subcommand === 'start') {
 
   // Fire-and-forget version check
   checkForUpdate();
+
+  // Fire-and-forget: catalogs ready before the first request (native ids, affinity)
+  void warmProviderCatalogs(config.keys.map(inferProvider));
 
   // -----------------------------------------------------------------------
   // Server

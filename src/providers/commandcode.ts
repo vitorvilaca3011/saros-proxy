@@ -222,13 +222,20 @@ interface CatalogIndex {
 
 /** Index of the live catalog (bare name = last path segment of vendor ids). */
 let catalogCache: CatalogIndex | null = null;
-/** Ensures the background warm-up fires at most once per process. */
-let warmupStarted = false;
+/**
+ * Minimum gap between catalog warm-up attempts. A failed warm-up (network
+ * blip) must not latch the cache empty for the process lifetime: bare ids
+ * would then reach commandcode unprefixed and fail with 400.
+ */
+export const CATALOG_WARMUP_RETRY_MS = 30_000;
+/** Time of the last warm-up attempt; null before the first one. */
+let lastWarmupAt: number | null = null;
 
-/** Warm the cache in the background (once per process). */
+/** Warm the cache in the background, at most once per retry window. */
 function warmCatalog(): void {
-  if (warmupStarted) return;
-  warmupStarted = true;
+  const now = Date.now();
+  if (lastWarmupAt !== null && now - lastWarmupAt < CATALOG_WARMUP_RETRY_MS) return;
+  lastWarmupAt = now;
   void commandcodeProvider.fetchCatalog?.();
 }
 

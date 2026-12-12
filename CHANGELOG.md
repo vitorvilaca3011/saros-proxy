@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`saros-proxy setup` now seals keys as `enc:v1:` envelopes and points at `SAROS_PASSPHRASE`.** Configs with legacy `enc:scrypt:` keys still open with `OPENCODE_GO_ENCRYPTION_KEY`.
 
+### Fixed
+
+- **A failed CommandCode catalog warm-up is retried.** The warm-up ran once per
+  process, so a fetch lost to a network blip left the catalog empty until restart:
+  bare ids such as `deepseek-v4.1-flash` kept rotating onto CommandCode unprefixed
+  and came back `400 Model "…" is not supported on this endpoint`. The fetch is
+  now retried at most every 30s while the catalog is missing, and `serve` loads the
+  catalogs of the configured providers at startup, so the first request after a
+  (re)start no longer goes out with the bare id.
+
 ## [1.6.0] - 2026-12-08
 
 ### Added
