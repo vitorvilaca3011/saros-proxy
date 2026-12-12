@@ -294,3 +294,19 @@ describe('commandcode catalog warm-up retry (fresh module)', () => {
     expect(fresh.resolveNativeId('deepseek-v4.1-flash')).toBe('deepseek/deepseek-v4.1-flash');
   });
 });
+
+describe('commandcode catalog fetch counts as a warm-up (fresh module)', () => {
+  // Review finding: the startup fetch did not set the warm-up throttle, so a
+  // request arriving during it fired a second, concurrent catalog fetch.
+  it('a request during an in-flight fetch does not start another one', async () => {
+    vi.resetModules();
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+    const { commandcodeProvider: fresh } = await import('../src/providers/commandcode.js');
+
+    void fresh.fetchCatalog();
+    expect(fresh.modelAffinityByName('deepseek-v4.1-flash')).toBe('maybe');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

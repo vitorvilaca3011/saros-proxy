@@ -1577,6 +1577,31 @@ describe('14. cross-provider failover on an unsupported model', () => {
     expect(auths.filter((a) => a === `Bearer ${CC_KEY}`).length).toBeGreaterThanOrEqual(1);
   });
 
+  // Review concern: a 5xx on the fallback provider must surface as that
+  // upstream's error, not as a 503 "No API key available" over healthy keys.
+  it('a failing fallback provider surfaces its own 5xx, never a no-keys 503', async () => {
+    mockControl.setResponse(
+      `Bearer ${CC_KEY}`,
+      400,
+      JSON.stringify({ error: 'Model "e2e-shared-model" is not supported on this endpoint.' }),
+    );
+    mockControl.setResponse(`Bearer ${OC_KEY}`, 502, JSON.stringify({ error: 'bad gateway' }));
+
+    const statuses = [(await chat()).status, (await chat()).status];
+
+    expect(statuses).not.toContain(503);
+    expect(statuses).toContain(502);
+  });
+
+  it('does not treat a parameter error as an unsupported model', async () => {
+    mockControl.setDefaultResponse(400, JSON.stringify({ error: "Parameter 'tools' is not supported" }));
+
+    const res = await chat();
+
+    expect(res.status).toBe(400);
+    expect(chatRequests().length).toBe(1);
+  });
+
   it('still returns a generic 400 without retrying', async () => {
     mockControl.setDefaultResponse(400, JSON.stringify({ error: 'messages: invalid role' }));
 

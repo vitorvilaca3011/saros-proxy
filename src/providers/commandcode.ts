@@ -233,9 +233,7 @@ let lastWarmupAt: number | null = null;
 
 /** Warm the cache in the background, at most once per retry window. */
 function warmCatalog(): void {
-  const now = Date.now();
-  if (lastWarmupAt !== null && now - lastWarmupAt < CATALOG_WARMUP_RETRY_MS) return;
-  lastWarmupAt = now;
+  if (lastWarmupAt !== null && Date.now() - lastWarmupAt < CATALOG_WARMUP_RETRY_MS) return;
   void commandcodeProvider.fetchCatalog?.();
 }
 
@@ -351,6 +349,9 @@ export const commandcodeProvider: KeyProvider = {
    * (200 with any or no Authorization header).
    */
   async fetchCatalog(timeoutMs = 5_000): Promise<Array<Record<string, unknown>> | null> {
+    // Every fetch (startup included) starts the warm-up window, so a request
+    // arriving meanwhile does not fire a concurrent one.
+    lastWarmupAt = Date.now();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {

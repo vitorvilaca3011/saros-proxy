@@ -17,8 +17,8 @@ import {
   createProxyState,
   selectKeyForRequest,
   failoverRequest,
-  failoverToOtherProvider,
-  isUnsupportedModelError,
+  failoverAfterModelRejection,
+  modelRejectionScope,
   completeRequest,
   markKeyFailed,
   markKeySucceeded,
@@ -561,7 +561,7 @@ interface RetryContext {
   recentRequests?: RecentRequestBuffer;
   /** Attempt budget of the retry loop. */
   maxRetries: number;
-  /** Key already chosen for the next attempt (cross-provider failover). */
+  /** Key already chosen for the next attempt (failover after a model rejection). */
   nextKey?: KeySnapshot;
 }
 
@@ -765,7 +765,7 @@ async function handleUpstreamErrorResponse(
   captureFailedRequest(ctx, response.status, errorBody);
 
   if (errorType === 'RequestFault') {
-    const next = failoverOnUnsupportedModel(ctx, key, response.status, errorBody);
+    const next = failoverOnModelRejection(ctx, key, response.status, errorBody);
     if (next) return next;
     // Client error — don't retry, don't penalise the key
     completeRequest(ctx.state, ctx.requestId, false);
@@ -785,28 +785,24 @@ async function handleUpstreamErrorResponse(
 }
 
 /**
- * The provider rejected the model (not the request): retry on a key of
- * another provider when one exists and the attempt budget allows. The
- * rejecting key is not penalised — it still serves its other models.
+ * The upstream refused the model (not the request): retry on a key that may
+ * serve it — another provider, or another key of the same provider for plan
+ * gating — when one exists and the attempt budget allows. The rejecting key
+ * is not penalised; it still serves its other models.
  */
-function failoverOnUnsupportedModel(
+function failoverOnModelRejection(
   ctx: RetryContext,
   key: KeySnapshot,
   status: number,
   errorBody: string,
 ): AttemptResult | null {
-  if (ctx.attempt + 1 >= ctx.maxRetries || !isUnsupportedModelError(status, errorBody)) return null;
-  const next = failoverToOtherProvider(ctx.state, ctx.requestId);
+  const scope = modelRejectionScope(status, errorBody);
+  if (!scope || ctx.attempt + 1 >= ctx.maxRetries) return null;
+  const next = failoverAfterModelRejection(ctx.state, ctx.requestId, scope);
   if (!next) return null;
   logger.warn(
-    {
-      requestId: ctx.requestId,
-      model: ctx.modelId,
-      from: key.provider,
-      to: next.provider,
-      status,
-    },
-    'model not served by provider, failing over to another provider',
+    { requestId: ctx.requestId, model: ctx.modelId, from: key.label, to: next.label, scope, status },
+    'model refused upstream, failing over',
   );
   ctx.nextKey = next;
   return { kind: 'retry', lastError: null };

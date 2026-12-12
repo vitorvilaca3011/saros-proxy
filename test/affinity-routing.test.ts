@@ -7,8 +7,8 @@ import {
   createProxyState,
   selectKeyForRequest,
   failoverRequest,
-  failoverToOtherProvider,
-  isUnsupportedModelError,
+  failoverAfterModelRejection,
+  modelRejectionScope,
   markKeyFailed,
   type ProxyState,
 } from '../src/proxy-logic.js';
@@ -215,16 +215,18 @@ describe('cross-provider failover on an unsupported model', () => {
   const NOT_SUPPORTED = '{"error":"Model \\"deepseek-v4.1-flash\\" is not supported on this endpoint."}';
 
   it.each([
-    [400, NOT_SUPPORTED, true],
-    [400, '{"error":{"code":"unsupported_model"}}', true],
-    [403, '{"error":{"code":"MODEL_NOT_IN_PLAN"}}', true],
-    [401, '{"type":"ModelError","message":"Model gpt-x is not supported"}', true],
-    [404, 'model not supported', true],
-    [400, '{"error":"Invalid JSON body"}', false],
-    [422, '{"error":"messages: required"}', false],
-    [500, NOT_SUPPORTED, false],
-  ])('isUnsupportedModelError(%i, %s) → %s', (status, body, expected) => {
-    expect(isUnsupportedModelError(status, body)).toBe(expected);
+    [400, NOT_SUPPORTED, 'provider'],
+    [400, '{"error":{"code":"unsupported_model"}}', 'provider'],
+    [401, '{"type":"ModelError","message":"Model gpt-x is not supported"}', 'provider'],
+    [404, 'The model `x` is not supported', 'provider'],
+    [403, '{"error":{"code":"MODEL_NOT_IN_PLAN"}}', 'key'],
+    [400, '{"error":"Invalid JSON body"}', null],
+    [400, '{"error":"Parameter \'tools\' is not supported"}', null],
+    [400, '{"error":"image input not supported"}', null],
+    [422, '{"error":"messages: required"}', null],
+    [500, NOT_SUPPORTED, null],
+  ])('modelRejectionScope(%i, %s) → %s', (status, body, expected) => {
+    expect(modelRejectionScope(status, body)).toBe(expected);
   });
 
   /** commandcode first in rotation, a second commandcode key, then opencode-go. */
@@ -241,7 +243,7 @@ describe('cross-provider failover on an unsupported model', () => {
   it('skips every key of the rejecting provider', () => {
     const state = makeState();
     expect(selectKeyForRequest(state, 'r1', 'deepseek-v4.1-flash')?.label).toBe('cc');
-    expect(failoverToOtherProvider(state, 'r1')?.label).toBe('oc');
+    expect(failoverAfterModelRejection(state, 'r1', 'provider')?.label).toBe('oc');
     // A later failover (e.g. 5xx on oc) must not return to the rejecting provider.
     expect(failoverRequest(state, 'r1')).toBeNull();
   });
@@ -250,9 +252,32 @@ describe('cross-provider failover on an unsupported model', () => {
     const state = makeState();
     state.affinityResolver = (provider) => (provider === 'commandcode' ? 'yes' : 'no');
     expect(selectKeyForRequest(state, 'r1', 'deepseek-v4.1-flash')?.label).toBe('cc');
-    expect(failoverToOtherProvider(state, 'r1')?.label).toBe('oc');
+    expect(failoverAfterModelRejection(state, 'r1', 'provider')?.label).toBe('oc');
     // Affinity filter (commandcode only) AND rejected providers (not commandcode): nothing left.
     expect(failoverRequest(state, 'r1')).toBeNull();
+  });
+
+  it('MODEL_NOT_IN_PLAN skips only the key: the same provider stays eligible', () => {
+    const state = makeState();
+    selectKeyForRequest(state, 'r1', 'deepseek-v4.1-flash');
+    expect(failoverAfterModelRejection(state, 'r1', 'key')?.label).toBe('cc2');
+  });
+
+  it('prefers providers the catalog accepts before the ones it ruled out', () => {
+    const state = createProxyState([
+      { label: 'a', key: 'sk-a-key-000000000000', provider: 'p1' },
+      { label: 'b', key: 'sk-b-key-000000000000', provider: 'p2' },
+      { label: 'c', key: 'sk-c-key-000000000000', provider: 'p3' },
+    ]);
+    state.affinityResolver = (provider) => (provider === 'p2' ? 'no' : 'maybe');
+    expect(selectKeyForRequest(state, 'r1', 'm')?.label).toBe('a');
+    expect(failoverAfterModelRejection(state, 'r1', 'provider')?.label).toBe('c');
+  });
+
+  it('a pinned request may still try another key of its provider on MODEL_NOT_IN_PLAN', () => {
+    const state = makeState();
+    selectKeyForRequest(state, 'r1', 'deepseek-v4.1-flash@commandcode');
+    expect(failoverAfterModelRejection(state, 'r1', 'key')?.label).toBe('cc2');
   });
 
   it('keeps the request context when no other provider has a key', () => {
@@ -261,18 +286,18 @@ describe('cross-provider failover on an unsupported model', () => {
       { label: 'cc2', key: 'user_commandcode-key-000002', provider: 'commandcode' },
     ]);
     selectKeyForRequest(state, 'r1', 'deepseek-v4.1-flash');
-    expect(failoverToOtherProvider(state, 'r1')).toBeNull();
+    expect(failoverAfterModelRejection(state, 'r1', 'provider')).toBeNull();
     expect(selectKeyForRequest(state, 'r1')?.label).toBe('cc');
   });
 
   it('never leaves a pinned provider', () => {
     const state = makeState();
     selectKeyForRequest(state, 'r1', 'deepseek-v4.1-flash@commandcode');
-    expect(failoverToOtherProvider(state, 'r1')).toBeNull();
+    expect(failoverAfterModelRejection(state, 'r1', 'provider')).toBeNull();
     expect(selectKeyForRequest(state, 'r1')?.label).toBe('cc');
   });
 
   it('returns null for an unknown request', () => {
-    expect(failoverToOtherProvider(makeState(), 'missing')).toBeNull();
+    expect(failoverAfterModelRejection(makeState(), 'missing')).toBeNull();
   });
 });

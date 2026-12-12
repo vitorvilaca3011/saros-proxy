@@ -629,26 +629,34 @@ function andFilters(
   return (provider) => a(provider) && b(provider);
 }
 
+/** What an upstream model rejection rules out for the rest of the request. */
+export type ModelRejectionScope = 'key' | 'provider';
+
 /**
- * Cross-provider failover after the current key's provider rejected the
- * model (see isUnsupportedModelError). Picks a key of a provider that has not
- * rejected it for this request; the rejecting provider is excluded from every
- * later failover too. Returns null — leaving the context untouched — when the
- * model is provider-pinned or no other provider has a usable key, so the
- * caller can hand the upstream's own error to the client.
+ * Failover after the current key was refused the model (see
+ * modelRejectionScope). 'provider' excludes every key of that provider for
+ * the rest of the request (pinned requests cannot leave it, so they get
+ * null); 'key' only skips this key. Providers the catalog accepts are tried
+ * first; the ones it ruled out remain as fallback, since the upstream just
+ * contradicted the catalog. Returns null — leaving the context untouched —
+ * when nothing else can serve, so the caller hands the upstream's own error
+ * to the client.
  */
-export function failoverToOtherProvider(
+export function failoverAfterModelRejection(
   state: ProxyState,
   requestId: string,
+  scope: ModelRejectionScope,
 ): KeySnapshot | null {
   const ctx = state.activeRequests.get(requestId);
-  if (!ctx?.currentKey || ctx.pinned) return null;
+  if (!ctx?.currentKey || (ctx.pinned && scope === 'provider')) return null;
 
   const current = ctx.currentKey;
   const rejected = new Set(ctx.rejectedProviders ?? []);
-  rejected.add(current.provider);
+  if (scope === 'provider') rejected.add(current.provider);
   const probe: RequestContext = { ...ctx, triedKeys: [...ctx.triedKeys, current.label] };
-  const snapshot = findUntriedKey(state, probe, (provider) => !rejected.has(provider));
+  const notRejected = rejected.size > 0 ? (provider: string) => !rejected.has(provider) : undefined;
+  const snapshot = findUntriedKey(state, probe, andFilters(ctx.providerFilter, notRejected))
+    ?? (ctx.pinned ? null : findUntriedKey(state, probe, notRejected));
   if (!snapshot) return null;
 
   ctx.triedKeys = probe.triedKeys;
@@ -846,6 +854,23 @@ export function describeKeys(state: ProxyState, now = Date.now()): KeyHealthRepo
 // Error Classification (C2)
 // ---------------------------------------------------------------------------
 
+/** Upstream wording for "this provider does not serve that model". */
+const MODEL_NOT_SERVED = /\bmodel\b[^\n]{0,80}\bnot supported|unsupported_model|ModelError/i;
+/** Plan gating: the key's plan lacks the model; other keys may have it. */
+const MODEL_NOT_IN_PLAN = /MODEL_NOT_IN_PLAN/i;
+
+/**
+ * Scope of a 4xx that refuses the model itself rather than the request shape:
+ * 'provider' when the provider does not serve the model, 'key' when only this
+ * key's plan lacks it, null for every other error (those would fail the same
+ * way on every key, so they are not retried).
+ */
+export function modelRejectionScope(status: number, body: string): ModelRejectionScope | null {
+  if (status < 400 || status > 404) return null;
+  if (MODEL_NOT_IN_PLAN.test(body)) return 'key';
+  return MODEL_NOT_SERVED.test(body) ? 'provider' : null;
+}
+
 /**
  * Classify an HTTP error status + optional response body into an ErrorType.
  *
@@ -858,20 +883,6 @@ export function describeKeys(state: ProxyState, now = Date.now()): KeyHealthRepo
  *                      restriction, found live on commandcode)
  *  everything else   → ServerFault
  */
-/** Upstream wording for "this provider does not serve that model". */
-const UNSUPPORTED_MODEL_BODY = /not supported|unsupported_model|MODEL_NOT_IN_PLAN/i;
-
-/**
- * True when a 4xx rejects the model itself (unknown on this provider, or not
- * in the key's plan) rather than the request shape. Another provider may serve
- * the same model, so this is the one request fault worth a cross-provider
- * retry; any other 4xx would fail the same way on every key.
- */
-export function isUnsupportedModelError(status: number, body: string): boolean {
-  if (status < 400 || status > 404) return false;
-  return UNSUPPORTED_MODEL_BODY.test(body);
-}
-
 export function classifyHttpError(status: number, _body?: string): ErrorType {
   if (status === 401) {
     // opencode-go returns 401 ModelError for UNKNOWN MODELS (verified live:
