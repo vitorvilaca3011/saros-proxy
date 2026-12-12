@@ -219,6 +219,7 @@ describe('cross-provider failover on an unsupported model', () => {
     [400, '{"error":{"code":"unsupported_model"}}', 'provider'],
     [401, '{"type":"ModelError","message":"Model gpt-x is not supported"}', 'provider'],
     [404, 'The model `x` is not supported', 'provider'],
+    [400, 'Model "qwen3:32b" is not supported on this endpoint.', 'provider'],
     [403, '{"error":{"code":"MODEL_NOT_IN_PLAN"}}', 'key'],
     [400, '{"error":"Invalid JSON body"}', null],
     [400, '{"error":"Parameter \'tools\' is not supported"}', null],

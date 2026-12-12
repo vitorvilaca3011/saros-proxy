@@ -344,14 +344,15 @@ export const commandcodeProvider: KeyProvider = {
     return commandcodeClientHeaders(cachedClientVersion ?? '0.18.10');
   },
 
-  /**
-   * Live provider catalog. Verified live: this route is fully public
-   * (200 with any or no Authorization header).
-   */
+  /** Load the routing catalog; never rejects (fetchCatalog swallows errors). */
   async warmCatalog(): Promise<void> {
     await this.fetchCatalog?.();
   },
 
+  /**
+   * Live provider catalog. Verified live: this route is fully public
+   * (200 with any or no Authorization header).
+   */
   async fetchCatalog(timeoutMs = 5_000): Promise<Array<Record<string, unknown>> | null> {
     // Every fetch (startup included) starts the warm-up window, so a request
     // arriving meanwhile does not fire a concurrent one.

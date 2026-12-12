@@ -777,6 +777,7 @@ async function handleUpstreamErrorResponse(
   if (errorType === 'RequestFault') {
     const next = failoverOnModelRejection(ctx, key, response.status, errorBody);
     if (next) return next;
+    if (ctx.rejection) return { kind: 'done', response: buildRejectionResponse(ctx, ctx.rejection) };
     // Client error — don't retry, don't penalise the key
     completeRequest(ctx.state, ctx.requestId, false);
     logRequestComplete(ctx, response.status, key.label);

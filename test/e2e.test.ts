@@ -1596,6 +1596,28 @@ describe('14. cross-provider failover on an unsupported model', () => {
     }
   });
 
+  // Review finding: a 4xx from the fallback replaced the original rejection
+  // (a ModelError 401 reads as a bad key to clients).
+  it('keeps the original rejection when the fallback answers with another 4xx', async () => {
+    mockControl.setResponse(
+      `Bearer ${CC_KEY}`,
+      400,
+      JSON.stringify({ error: 'Model "e2e-shared-model" is not supported on this endpoint.' }),
+    );
+    mockControl.setResponse(`Bearer ${OC_KEY}`, 400, JSON.stringify({ error: 'MissingSessionID' }));
+
+    // Find a request whose first upstream hit was commandcode.
+    for (let i = 0; i < 2; i++) {
+      const before = chatRequests().length;
+      const res = await chat();
+      if (chatRequests()[before].auth !== `Bearer ${CC_KEY}`) continue;
+      expect(res.status).toBe(400);
+      expect(JSON.stringify(await res.json())).toContain('not supported on this endpoint');
+      return;
+    }
+    throw new Error('no request started on commandcode');
+  });
+
   it('does not treat a parameter error as an unsupported model', async () => {
     mockControl.setDefaultResponse(400, JSON.stringify({ error: "Parameter 'tools' is not supported" }));
 
