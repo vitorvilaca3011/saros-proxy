@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-12
+
 ### Changed
 
 - **`saros-proxy setup` now seals keys as `enc:v1:` envelopes and points at `SAROS_PASSPHRASE`.** Configs with legacy `enc:scrypt:` keys still open with `OPENCODE_GO_ENCRYPTION_KEY`.
@@ -981,7 +983,8 @@ First stable release. The public surface — the `/v1/*` and `/zen/go/v1/*` rout
 - Hop-by-hop header sanitization
 - Non-root Docker user
 
-[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.4.1...v1.5.0
