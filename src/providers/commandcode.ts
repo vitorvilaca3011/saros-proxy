@@ -222,13 +222,18 @@ interface CatalogIndex {
 
 /** Index of the live catalog (bare name = last path segment of vendor ids). */
 let catalogCache: CatalogIndex | null = null;
-/** Ensures the background warm-up fires at most once per process. */
-let warmupStarted = false;
+/**
+ * Minimum gap between catalog warm-up attempts. A failed warm-up (network
+ * blip) must not latch the cache empty for the process lifetime: bare ids
+ * would then reach commandcode unprefixed and fail with 400.
+ */
+export const CATALOG_WARMUP_RETRY_MS = 30_000;
+/** Time of the last warm-up attempt; null before the first one. */
+let lastWarmupAt: number | null = null;
 
-/** Warm the cache in the background (once per process). */
-function warmCatalog(): void {
-  if (warmupStarted) return;
-  warmupStarted = true;
+/** Warm the cache in the background, at most once per retry window. */
+function warmCatalogInBackground(): void {
+  if (lastWarmupAt !== null && Date.now() - lastWarmupAt < CATALOG_WARMUP_RETRY_MS) return;
   void commandcodeProvider.fetchCatalog?.();
 }
 
@@ -339,11 +344,19 @@ export const commandcodeProvider: KeyProvider = {
     return commandcodeClientHeaders(cachedClientVersion ?? '0.18.10');
   },
 
+  /** Load the routing catalog; never rejects (fetchCatalog swallows errors). */
+  async warmCatalog(): Promise<void> {
+    await this.fetchCatalog?.();
+  },
+
   /**
    * Live provider catalog. Verified live: this route is fully public
    * (200 with any or no Authorization header).
    */
   async fetchCatalog(timeoutMs = 5_000): Promise<Array<Record<string, unknown>> | null> {
+    // Every fetch (startup included) starts the warm-up window, so a request
+    // arriving meanwhile does not fire a concurrent one.
+    lastWarmupAt = Date.now();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -391,7 +404,7 @@ export const commandcodeProvider: KeyProvider = {
     if (catalogCache) {
       return catalogCache.endpointsByName.get(modelId.toLowerCase())?.has(endpoint) ? 'yes' : 'no';
     }
-    warmCatalog();
+    warmCatalogInBackground();
     return endpoint === '/messages' ? 'yes' : 'no';
   },
 
@@ -405,7 +418,7 @@ export const commandcodeProvider: KeyProvider = {
     endpoint: ModelEndpoint = DEFAULT_ENDPOINT,
   ): 'yes' | 'no' | 'maybe' {
     if (!catalogCache) {
-      warmCatalog();
+      warmCatalogInBackground();
       return 'maybe';
     }
     return catalogCache.endpointsByName.get(bareName.toLowerCase())?.has(endpoint) ? 'yes' : 'no';

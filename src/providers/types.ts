@@ -117,6 +117,12 @@ export interface KeyProvider {
   fetchCatalog?(timeoutMs?: number): Promise<Array<Record<string, unknown>> | null>;
 
   /**
+   * Load the catalog cache that routing reads (affinity, native ids) without
+   * returning it. Never rejects. Used by the startup warm-up.
+   */
+  warmCatalog?(): Promise<void>;
+
+  /**
    * Model-id affinity check for one endpoint (default: chat/completions).
    * Consulted BEFORE dispatching so a request naming a commandcode-only model
    * (e.g. a vendor-prefixed id) is not sent with an opencode-go key, and a

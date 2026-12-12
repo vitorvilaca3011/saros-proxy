@@ -3,7 +3,7 @@
  * fetching, model affinity / by-name resolution, client-version resolution,
  * and smoke-test error/status branches not covered by the mock-server suite.
  *
- * Module-level catalog state (catalogCache / warmupStarted) is per-file under
+ * Module-level catalog state (catalogCache / lastWarmupAt) is per-file under
  * vitest isolation, so test ordering is meaningful: "uncached" assertions
  * run before fetchCatalog populates the module state.
  */
@@ -257,5 +257,61 @@ describe('commandcode model catalog & affinity', { shuffle: false }, () => {
     expect(result.status).toBe('valid');
     expect(result.meta).toBeUndefined();
     expect(result.detail).toBeUndefined();
+  });
+});
+
+describe('commandcode catalog warm-up retry (fresh module)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  // Regression: a warm-up that failed during a network blip latched the cache
+  // empty for the whole process, so bare ids ('deepseek-v4.1-flash') kept
+  // reaching commandcode unprefixed and came back 400 "not supported".
+  it('retries the catalog fetch after a failed warm-up once the cooldown elapses', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.resetModules();
+    const catalog = { data: [{ id: 'deepseek/deepseek-v4.1-flash', supported_endpoints: ['/chat/completions'] }] };
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Connect Timeout'))
+      .mockImplementation(async () => new Response(JSON.stringify(catalog), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { commandcodeProvider: fresh, CATALOG_WARMUP_RETRY_MS } = await import('../src/providers/commandcode.js');
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+    expect(fresh.modelAffinityByName('deepseek-v4.1-flash')).toBe('maybe');
+    await settle();
+    // Within the cooldown: no hammering of the catalog route.
+    expect(fresh.modelAffinityByName('deepseek-v4.1-flash')).toBe('maybe');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(CATALOG_WARMUP_RETRY_MS);
+    expect(fresh.modelAffinityByName('deepseek-v4.1-flash')).toBe('maybe');
+    await settle();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fresh.modelAffinityByName('deepseek-v4.1-flash')).toBe('yes');
+    expect(fresh.resolveNativeId('deepseek-v4.1-flash')).toBe('deepseek/deepseek-v4.1-flash');
+  });
+});
+
+describe('commandcode catalog fetch counts as a warm-up (fresh module)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // Review finding: the startup fetch did not set the warm-up throttle, so a
+  // request arriving during it fired a second, concurrent catalog fetch.
+  it('a request during an in-flight fetch does not start another one', async () => {
+    vi.resetModules();
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+    const { commandcodeProvider: fresh } = await import('../src/providers/commandcode.js');
+
+    void fresh.fetchCatalog();
+    expect(fresh.modelAffinityByName('deepseek-v4.1-flash')).toBe('maybe');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

@@ -128,6 +128,8 @@ interface RequestContext {
   providerFilter?: (provider: string) => boolean;
   /** True when the model is provider-pinned (@suffix) — tier-3 cross-provider fallback disabled. */
   pinned?: boolean;
+  /** Providers that rejected the model for this request; failover never returns to them. */
+  rejectedProviders?: Set<string>;
 }
 
 export interface ProxyState {
@@ -548,22 +550,9 @@ export function selectKeyForRequest(
   ctx.providerFilter = providerFilter;
   ctx.pinned = Boolean(parseModelSuffix(modelId));
 
-  // Tier 1: prefer a key not booked by another active request (spread load)
-  const excludeLabels = new Set(ctx.triedKeys);
-  const booked = buildBookedLabels(state);
-  for (const label of booked) {
-    excludeLabels.add(label);
-  }
-
-  let snapshot = findNextKey(state, excludeLabels, providerFilter, false);
-
-  // Tier 2: all healthy preferred keys are booked — share one via
-  // round-robin. Better to share a key than return 503 when concurrent
-  // requests outnumber the key pool. This tier may fall back to an exhausted
-  // key when no healthy one exists at all.
-  if (!snapshot) {
-    snapshot = findNextKey(state, new Set(ctx.triedKeys), providerFilter);
-  }
+  // Tiers 1–2: an unbooked healthy key (spread load), else share a booked
+  // one — better than a 503 when concurrent requests outnumber the pool.
+  let snapshot = findUntriedKey(state, ctx, providerFilter);
 
   // Tier 3: preferred providers exhausted → fall back to any provider
   // (pinned requests exempt: a @provider suffix or messages-only model
@@ -597,28 +586,81 @@ export function failoverRequest(
   // The provider preference was fixed when the request context was created;
   // failover re-applies it so cross-provider failover can't pick a key that
   // cannot serve the (possibly rewritten) model id.
-  const filter = ctx.providerFilter;
-  const excludeLabels = new Set(ctx.triedKeys);
-  const booked = buildBookedLabels(state);
-  for (const label of booked) {
-    excludeLabels.add(label);
-  }
+  const notRejected = rejectedProviderFilter(ctx);
+  const filter = andFilters(ctx.providerFilter, notRejected);
 
-  let snapshot = findNextKey(state, excludeLabels, filter, false);
-
-  // Tier 2: all remaining healthy preferred keys are booked — share one.
-  // Still respects per-request triedKeys (don't re-use a key this
-  // request already failed on). May fall back to an exhausted key only when
-  // no healthy candidate exists.
-  if (!snapshot) {
-    snapshot = findNextKey(state, new Set(ctx.triedKeys), filter);
-  }
+  let snapshot = findUntriedKey(state, ctx, filter);
 
   // Tier 3: exhausted → any provider, unless the model is provider-pinned.
+  // A provider that rejected the model stays excluded.
   if (!snapshot && !ctx.pinned) {
-    snapshot = findNextKey(state, new Set(ctx.triedKeys));
+    snapshot = findNextKey(state, new Set(ctx.triedKeys), notRejected);
   }
 
+  ctx.currentKey = snapshot;
+  return snapshot;
+}
+
+/**
+ * Tier 1 (a healthy key no other active request has booked), then tier 2
+ * (share a booked key; may fall back to an exhausted one). Keys this request
+ * already tried are always skipped.
+ */
+function findUntriedKey(
+  state: ProxyState,
+  ctx: RequestContext,
+  filter?: (provider: string) => boolean,
+): KeySnapshot | null {
+  const excludeLabels = new Set([...ctx.triedKeys, ...buildBookedLabels(state)]);
+  return findNextKey(state, excludeLabels, filter, false)
+    ?? findNextKey(state, new Set(ctx.triedKeys), filter);
+}
+
+function rejectedProviderFilter(ctx: RequestContext): ((provider: string) => boolean) | undefined {
+  const rejected = ctx.rejectedProviders;
+  return rejected ? (provider) => !rejected.has(provider) : undefined;
+}
+
+function andFilters(
+  a?: (provider: string) => boolean,
+  b?: (provider: string) => boolean,
+): ((provider: string) => boolean) | undefined {
+  if (!a || !b) return a ?? b;
+  return (provider) => a(provider) && b(provider);
+}
+
+/** What an upstream model rejection rules out for the rest of the request. */
+export type ModelRejectionScope = 'key' | 'provider';
+
+/**
+ * Failover after the current key was refused the model (see
+ * modelRejectionScope). 'provider' excludes every key of that provider for
+ * the rest of the request (pinned requests cannot leave it, so they get
+ * null); 'key' only skips this key. Providers the catalog accepts are tried
+ * first; the ones it ruled out remain as fallback, since the upstream just
+ * contradicted the catalog. Returns null — leaving the context untouched —
+ * when nothing else can serve, so the caller hands the upstream's own error
+ * to the client.
+ */
+export function failoverAfterModelRejection(
+  state: ProxyState,
+  requestId: string,
+  scope: ModelRejectionScope,
+): KeySnapshot | null {
+  const ctx = state.activeRequests.get(requestId);
+  if (!ctx?.currentKey || (ctx.pinned && scope === 'provider')) return null;
+
+  const current = ctx.currentKey;
+  const rejected = new Set(ctx.rejectedProviders ?? []);
+  if (scope === 'provider') rejected.add(current.provider);
+  const probe: RequestContext = { ...ctx, triedKeys: [...ctx.triedKeys, current.label] };
+  const notRejected = rejected.size > 0 ? (provider: string) => !rejected.has(provider) : undefined;
+  const snapshot = findUntriedKey(state, probe, andFilters(ctx.providerFilter, notRejected))
+    ?? (ctx.pinned ? null : findUntriedKey(state, probe, notRejected));
+  if (!snapshot) return null;
+
+  ctx.triedKeys = probe.triedKeys;
+  ctx.rejectedProviders = rejected;
   ctx.currentKey = snapshot;
   return snapshot;
 }
@@ -811,6 +853,25 @@ export function describeKeys(state: ProxyState, now = Date.now()): KeyHealthRepo
 // ---------------------------------------------------------------------------
 // Error Classification (C2)
 // ---------------------------------------------------------------------------
+
+/** Upstream wording for "this provider does not serve that model". */
+const MODEL_NOT_SERVED = /\bmodel\s+[\\"'`]*[^\s\\"'`,]+[\\"'`]*\s+is not supported|unsupported_model|ModelError/i;
+/** The 4xx statuses classifyHttpError can report as a RequestFault. */
+const MODEL_REJECTION_STATUSES = new Set([400, 401, 403, 404, 422]);
+/** Plan gating: the key's plan lacks the model; other keys may have it. */
+const MODEL_NOT_IN_PLAN = /MODEL_NOT_IN_PLAN/i;
+
+/**
+ * Scope of a 4xx that refuses the model itself rather than the request shape:
+ * 'provider' when the provider does not serve the model, 'key' when only this
+ * key's plan lacks it, null for every other error (those would fail the same
+ * way on every key, so they are not retried).
+ */
+export function modelRejectionScope(status: number, body: string): ModelRejectionScope | null {
+  if (!MODEL_REJECTION_STATUSES.has(status)) return null;
+  if (MODEL_NOT_IN_PLAN.test(body)) return 'key';
+  return MODEL_NOT_SERVED.test(body) ? 'provider' : null;
+}
 
 /**
  * Classify an HTTP error status + optional response body into an ErrorType.

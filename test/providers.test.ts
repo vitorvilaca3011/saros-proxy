@@ -4,7 +4,7 @@
  * Network-dependent paths (smokeTest) are tested against a local HTTP mock
  * server; protocol-level helpers are tested purely.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { AddressInfo } from 'node:net';
 
@@ -491,5 +491,46 @@ describe('identifyKey (mock upstream, sk- collision)', () => {
     Object.defineProperty(opencodeGoProvider, 'baseUrl', { value: ogOriginal, configurable: true });
     expect(result.provider).toBeNull();
     expect(result.confidence).toBe('unknown');
+  });
+});
+
+describe('warmProviderCatalogs', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // Regression: the commandcode catalog loaded lazily on the first request, so
+  // that request went out with the bare id ('deepseek-v4.1-flash') and got 400.
+  it('loads the catalog of each configured provider at startup', async () => {
+    vi.resetModules();
+    const catalog = { data: [{ id: 'deepseek/deepseek-v4.1-flash', supported_endpoints: ['/chat/completions'] }] };
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(catalog), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const fresh = await import('../src/providers/index.js');
+
+    await fresh.warmProviderCatalogs(['commandcode', 'commandcode']);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]![0])).toContain('api.commandcode.ai');
+    expect(fresh.commandcodeProvider.resolveNativeId('deepseek-v4.1-flash')).toBe('deepseek/deepseek-v4.1-flash');
+  });
+
+  // Review finding: warming opencode-go went through fetchCatalog, which
+  // re-fetches the raw list (no timeout) only to throw it away.
+  it('warms opencode-go with a single models request', async () => {
+    vi.resetModules();
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: [{ id: 'glm-5' }] }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const fresh = await import('../src/providers/index.js');
+
+    await fresh.warmProviderCatalogs(['opencode-go']);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('never rejects when a catalog fetch fails', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+    const { warmProviderCatalogs } = await import('../src/providers/index.js');
+    await expect(warmProviderCatalogs(['commandcode', 'opencode-go'])).resolves.toBeUndefined();
   });
 });
