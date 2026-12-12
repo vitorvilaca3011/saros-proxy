@@ -515,6 +515,19 @@ describe('warmProviderCatalogs', () => {
     expect(fresh.commandcodeProvider.resolveNativeId('deepseek-v4.1-flash')).toBe('deepseek/deepseek-v4.1-flash');
   });
 
+  // Review finding: warming opencode-go went through fetchCatalog, which
+  // re-fetches the raw list (no timeout) only to throw it away.
+  it('warms opencode-go with a single models request', async () => {
+    vi.resetModules();
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: [{ id: 'glm-5' }] }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const fresh = await import('../src/providers/index.js');
+
+    await fresh.warmProviderCatalogs(['opencode-go']);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('never rejects when a catalog fetch fails', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
     const { warmProviderCatalogs } = await import('../src/providers/index.js');

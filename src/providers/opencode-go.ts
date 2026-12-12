@@ -213,6 +213,10 @@ export const opencodeGoProvider: KeyProvider = {
   },
 
   /** Public catalog endpoint (no auth required, verified live). */
+  async warmCatalog(): Promise<void> {
+    await refreshCatalog(this.baseUrl, 5_000);
+  },
+
   async fetchCatalog(timeoutMs = 5_000): Promise<Array<Record<string, unknown>> | null> {
     const ok = await refreshCatalog(this.baseUrl, timeoutMs);
     if (!ok) return null;

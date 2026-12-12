@@ -1577,9 +1577,10 @@ describe('14. cross-provider failover on an unsupported model', () => {
     expect(auths.filter((a) => a === `Bearer ${CC_KEY}`).length).toBeGreaterThanOrEqual(1);
   });
 
-  // Review concern: a 5xx on the fallback provider must surface as that
-  // upstream's error, not as a 503 "No API key available" over healthy keys.
-  it('a failing fallback provider surfaces its own 5xx, never a no-keys 503', async () => {
+  // Review finding: the failover must never leave the client worse off than
+  // before it existed. When the fallback fails too, the original rejection
+  // (actionable) wins over a generic 502/503.
+  it('returns the original rejection when the fallback provider fails too', async () => {
     mockControl.setResponse(
       `Bearer ${CC_KEY}`,
       400,
@@ -1587,10 +1588,12 @@ describe('14. cross-provider failover on an unsupported model', () => {
     );
     mockControl.setResponse(`Bearer ${OC_KEY}`, 502, JSON.stringify({ error: 'bad gateway' }));
 
-    const statuses = [(await chat()).status, (await chat()).status];
+    const responses = [await chat(), await chat()];
 
-    expect(statuses).not.toContain(503);
-    expect(statuses).toContain(502);
+    expect(responses.map((r) => r.status)).toEqual([400, 400]);
+    for (const res of responses) {
+      expect(JSON.stringify(await res.json())).toContain('not supported on this endpoint');
+    }
   });
 
   it('does not treat a parameter error as an unsupported model', async () => {

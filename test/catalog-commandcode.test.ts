@@ -263,6 +263,7 @@ describe('commandcode model catalog & affinity', { shuffle: false }, () => {
 describe('commandcode catalog warm-up retry (fresh module)', () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   // Regression: a warm-up that failed during a network blip latched the cache
@@ -296,6 +297,10 @@ describe('commandcode catalog warm-up retry (fresh module)', () => {
 });
 
 describe('commandcode catalog fetch counts as a warm-up (fresh module)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   // Review finding: the startup fetch did not set the warm-up throttle, so a
   // request arriving during it fired a second, concurrent catalog fetch.
   it('a request during an in-flight fetch does not start another one', async () => {

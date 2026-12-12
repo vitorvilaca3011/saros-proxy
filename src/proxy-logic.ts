@@ -855,7 +855,9 @@ export function describeKeys(state: ProxyState, now = Date.now()): KeyHealthRepo
 // ---------------------------------------------------------------------------
 
 /** Upstream wording for "this provider does not serve that model". */
-const MODEL_NOT_SERVED = /\bmodel\b[^\n]{0,80}\bnot supported|unsupported_model|ModelError/i;
+const MODEL_NOT_SERVED = /\bmodel\s+[\\"'`]*[^\s\\"'`,:]+[\\"'`]*\s+is not supported|unsupported_model|ModelError/i;
+/** The 4xx statuses classifyHttpError can report as a RequestFault. */
+const MODEL_REJECTION_STATUSES = new Set([400, 401, 403, 404, 422]);
 /** Plan gating: the key's plan lacks the model; other keys may have it. */
 const MODEL_NOT_IN_PLAN = /MODEL_NOT_IN_PLAN/i;
 
@@ -866,7 +868,7 @@ const MODEL_NOT_IN_PLAN = /MODEL_NOT_IN_PLAN/i;
  * way on every key, so they are not retried).
  */
 export function modelRejectionScope(status: number, body: string): ModelRejectionScope | null {
-  if (status < 400 || status > 404) return null;
+  if (!MODEL_REJECTION_STATUSES.has(status)) return null;
   if (MODEL_NOT_IN_PLAN.test(body)) return 'key';
   return MODEL_NOT_SERVED.test(body) ? 'provider' : null;
 }

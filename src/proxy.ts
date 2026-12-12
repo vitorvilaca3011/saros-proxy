@@ -563,6 +563,11 @@ interface RetryContext {
   maxRetries: number;
   /** Key already chosen for the next attempt (failover after a model rejection). */
   nextKey?: KeySnapshot;
+  /**
+   * First upstream model rejection. When the failover it triggered does not
+   * succeed, the client gets this error — never worse off than without it.
+   */
+  rejection?: { status: number; body: string };
 }
 
 type AttemptResult =
@@ -613,14 +618,19 @@ async function executeWithRetry(opts: {
     lastError = result.lastError;
   }
 
-  return handleAllRetriesFailed(ctx, opts.maxRetries, lastError);
+  return ctx.rejection
+    ? buildRejectionResponse(ctx, ctx.rejection)
+    : handleAllRetriesFailed(ctx, opts.maxRetries, lastError);
 }
 
 async function executeSingleAttempt(attempt: number, ctx: RetryContext): Promise<AttemptResult> {
   ctx.attempt = attempt;
   const key = pickKey(ctx, attempt);
   if (!key) {
-    return { kind: 'done', response: buildNoKeysResponse(ctx, attempt) };
+    const response = ctx.rejection
+      ? buildRejectionResponse(ctx, ctx.rejection)
+      : buildNoKeysResponse(ctx, attempt);
+    return { kind: 'done', response };
   }
 
   logKeyAttempt(ctx.requestId, key, attempt, ctx.kind);
@@ -804,8 +814,17 @@ function failoverOnModelRejection(
     { requestId: ctx.requestId, model: ctx.modelId, from: key.label, to: next.label, scope, status },
     'model refused upstream, failing over',
   );
+  ctx.rejection ??= { status, body: errorBody };
   ctx.nextKey = next;
   return { kind: 'retry', lastError: null };
+}
+
+/** The failover after a model rejection did not succeed: return that rejection. */
+function buildRejectionResponse(ctx: RetryContext, rejection: { status: number; body: string }): Response {
+  const lastKeyLabel = ctx.state.activeRequests.get(ctx.requestId)?.currentKey?.label ?? null;
+  completeRequest(ctx.state, ctx.requestId, false);
+  logRequestComplete(ctx, rejection.status, lastKeyLabel);
+  return buildClientErrorResponse(rejection.status, rejection.body, ctx.requestId);
 }
 
 function handleNetworkError(err: unknown, ctx: RetryContext, key: KeySnapshot): AttemptResult {

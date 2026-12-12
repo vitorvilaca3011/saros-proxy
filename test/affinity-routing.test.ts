@@ -223,6 +223,11 @@ describe('cross-provider failover on an unsupported model', () => {
     [400, '{"error":"Invalid JSON body"}', null],
     [400, '{"error":"Parameter \'tools\' is not supported"}', null],
     [400, '{"error":"image input not supported"}', null],
+    [422, '{"error":{"code":"unsupported_model"}}', 'provider'],
+    [400, '{"model":"deepseek-v4.1-flash","error":"Parameter \'tools\' is not supported"}', null],
+    [400, 'Model x: tools are not supported', null],
+    [400, "This model's image input is not supported", null],
+    [402, '{"error":{"code":"unsupported_model"}}', null],
     [422, '{"error":"messages: required"}', null],
     [500, NOT_SUPPORTED, null],
   ])('modelRejectionScope(%i, %s) → %s', (status, body, expected) => {
@@ -298,6 +303,6 @@ describe('cross-provider failover on an unsupported model', () => {
   });
 
   it('returns null for an unknown request', () => {
-    expect(failoverAfterModelRejection(makeState(), 'missing')).toBeNull();
+    expect(failoverAfterModelRejection(makeState(), 'missing', 'provider')).toBeNull();
   });
 });

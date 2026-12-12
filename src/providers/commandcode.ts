@@ -232,7 +232,7 @@ export const CATALOG_WARMUP_RETRY_MS = 30_000;
 let lastWarmupAt: number | null = null;
 
 /** Warm the cache in the background, at most once per retry window. */
-function warmCatalog(): void {
+function warmCatalogInBackground(): void {
   if (lastWarmupAt !== null && Date.now() - lastWarmupAt < CATALOG_WARMUP_RETRY_MS) return;
   void commandcodeProvider.fetchCatalog?.();
 }
@@ -348,6 +348,10 @@ export const commandcodeProvider: KeyProvider = {
    * Live provider catalog. Verified live: this route is fully public
    * (200 with any or no Authorization header).
    */
+  async warmCatalog(): Promise<void> {
+    await this.fetchCatalog?.();
+  },
+
   async fetchCatalog(timeoutMs = 5_000): Promise<Array<Record<string, unknown>> | null> {
     // Every fetch (startup included) starts the warm-up window, so a request
     // arriving meanwhile does not fire a concurrent one.
@@ -399,7 +403,7 @@ export const commandcodeProvider: KeyProvider = {
     if (catalogCache) {
       return catalogCache.endpointsByName.get(modelId.toLowerCase())?.has(endpoint) ? 'yes' : 'no';
     }
-    warmCatalog();
+    warmCatalogInBackground();
     return endpoint === '/messages' ? 'yes' : 'no';
   },
 
@@ -413,7 +417,7 @@ export const commandcodeProvider: KeyProvider = {
     endpoint: ModelEndpoint = DEFAULT_ENDPOINT,
   ): 'yes' | 'no' | 'maybe' {
     if (!catalogCache) {
-      warmCatalog();
+      warmCatalogInBackground();
       return 'maybe';
     }
     return catalogCache.endpointsByName.get(bareName.toLowerCase())?.has(endpoint) ? 'yes' : 'no';

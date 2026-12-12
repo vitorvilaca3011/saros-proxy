@@ -115,6 +115,6 @@ export function extractKeys(text: string): string[] {
  */
 export async function warmProviderCatalogs(providerIds: Iterable<ProviderId>): Promise<void> {
   const wanted = new Set(providerIds);
-  const fetches = ALL_PROVIDERS.filter((p) => wanted.has(p.id)).map((p) => p.fetchCatalog?.());
-  await Promise.allSettled(fetches);
+  const warmups = ALL_PROVIDERS.filter((p) => wanted.has(p.id)).map((p) => p.warmCatalog?.());
+  await Promise.allSettled(warmups);
 }

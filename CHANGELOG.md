@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ModelError`) is retried on a key of another provider, and that provider is
   skipped for the rest of the request; providers the catalog accepts are tried
   first. `MODEL_NOT_IN_PLAN` skips only the key, so another key of the same
-  provider can still serve. The rejecting key is not penalised. Other 4xx
+  provider can still serve. The rejecting key is not penalised, and when the
+  failover does not succeed the client gets the original rejection. Other 4xx
   (e.g. `Parameter 'tools' is not supported`), `@provider`-pinned models and pools
   with no other provider still return the upstream error unchanged.
 - **A failed CommandCode catalog warm-up is retried.** The warm-up ran once per
