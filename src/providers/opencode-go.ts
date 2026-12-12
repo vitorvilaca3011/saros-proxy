@@ -212,6 +212,11 @@ export const opencodeGoProvider: KeyProvider = {
     return catalogCache?.bareNames.has(bareName.toLowerCase()) ? bareName : null;
   },
 
+  /** Refresh the routing cache only (one timed request; never rejects). */
+  async warmCatalog(): Promise<void> {
+    await refreshCatalog(this.baseUrl, 5_000);
+  },
+
   /** Public catalog endpoint (no auth required, verified live). */
   async fetchCatalog(timeoutMs = 5_000): Promise<Array<Record<string, unknown>> | null> {
     const ok = await refreshCatalog(this.baseUrl, timeoutMs);

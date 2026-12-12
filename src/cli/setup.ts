@@ -17,7 +17,7 @@ import { spawn, exec, execFileSync, type ChildProcess } from 'node:child_process
 import { resolve as pathResolve, join as pathJoin, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import chalk from 'chalk';
-import { encryptKey } from '../key-encryption.js';
+import { encryptValue } from '../secrets/envelope.js';
 import {
   getDefaultOpencodeConfigPath,
   updateOpencodeConfig,
@@ -301,7 +301,7 @@ export function generateYaml(cfg: SetupConfig, encryptionEnabled = false): strin
 
   let yaml = stringifyYaml(config);
   if (encryptionEnabled) {
-    yaml = `# [!] API keys are encrypted with AES-256-GCM\n# Set OPENCODE_GO_ENCRYPTION_KEY environment variable to start the proxy\n\n${yaml}`;
+    yaml = `# [!] API keys are encrypted with AES-256-GCM\n# Set SAROS_PASSPHRASE environment variable to start the proxy\n\n${yaml}`;
   }
   return yaml;
 }
@@ -344,7 +344,12 @@ export async function testProxy(port: number, timeoutMs = 20_000, cwd = PACKAGE_
         ...process.env,
         LOG_LEVEL: 'silent',
         NODE_ENV: 'production',
-        ...(encryptionKey ? { OPENCODE_GO_ENCRYPTION_KEY: encryptionKey } : {}),
+        // The new envelope and the legacy enc:scrypt reader use different
+        // variables; exporting both keeps smoke tests working for either
+        // config the caller wrote.
+        ...(encryptionKey
+          ? { SAROS_PASSPHRASE: encryptionKey, OPENCODE_GO_ENCRYPTION_KEY: encryptionKey }
+          : {}),
       },
     });
 
@@ -530,18 +535,18 @@ async function promptEncryption(): Promise<EncryptionConfig> {
   ui.success('All API keys will be encrypted with AES-256-GCM');
 
   const saveEnv = ui.assertNotCancelled(await ui.confirm({
-    message: 'Save OPENCODE_GO_ENCRYPTION_KEY to your environment?',
+    message: 'Save SAROS_PASSPHRASE to your environment?',
     initialValue: true,
   }));
 
   let envSaved = false;
   if (saveEnv) {
-    if (saveEnvVar('OPENCODE_GO_ENCRYPTION_KEY', encryptionKey)) {
-      ui.success('OPENCODE_GO_ENCRYPTION_KEY saved');
+    if (saveEnvVar('SAROS_PASSPHRASE', encryptionKey)) {
+      ui.success('SAROS_PASSPHRASE saved');
       envSaved = true;
     } else {
       ui.warn('Could not save to environment. Set it manually:');
-      ui.info(`    export OPENCODE_GO_ENCRYPTION_KEY="${encryptionKey}"`);
+      ui.info(`    export SAROS_PASSPHRASE="${encryptionKey}"`);
     }
   }
   return { encryptionKey, envSaved };
@@ -570,7 +575,7 @@ async function collectAccountCredentials(opts: {
     const label = await promptAccountLabel(i, opts.numAccounts);
     const key = await promptAccountApiKey();
     const provider = inferProvider({ label, key });
-    const finalKey = opts.encryptionKey ? encryptKey(key, opts.encryptionKey) : key;
+    const finalKey = opts.encryptionKey ? encryptValue(key, opts.encryptionKey, label) : key;
     keys.push({ label, key: finalKey, provider });
     ui.success(`"${label}" API key configured (${provider})`);
   }
@@ -624,7 +629,7 @@ async function collectPastedKeys(opts: {
       const label = await promptAccountLabel(batchIndex - 1 + keys.length, found.length + keys.length);
       keys.push({
         label,
-        key: opts.encryptionKey ? encryptKey(key, opts.encryptionKey) : key,
+        key: opts.encryptionKey ? encryptValue(key, opts.encryptionKey, label) : key,
         provider: id.provider,
       });
       ui.success(`"${label}" added — provider: ${id.provider}`);
@@ -786,13 +791,13 @@ export async function setup(configDir?: string, skipSmokeTest?: boolean): Promis
     }
 
     // Infer provider BEFORE encryption: once encrypted, the prefix is hidden
-    // (enc:scrypt:…) and inference would misroute user_ commandcode keys to
+    // (enc:v1:…) and inference would misroute user_ commandcode keys to
     // opencode-go. The explicit provider column still wins.
     const withProvider = keys.map((k) => ({ ...k, provider: k.provider ?? inferProvider(k) }));
 
     // Encrypt keys if needed
     const finalKeys = encryptionKey
-      ? withProvider.map((k) => ({ ...k, key: encryptKey(k.key, encryptionKey!) }))
+      ? withProvider.map((k) => ({ ...k, key: encryptValue(k.key, encryptionKey!, k.label) }))
       : withProvider;
 
     const cfg: SetupConfig = {

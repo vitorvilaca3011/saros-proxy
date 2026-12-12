@@ -257,6 +257,62 @@ beforeEach(async () => {
 });
 
 // ---------------------------------------------------------------------------
+// buildDaemonEnv
+// ---------------------------------------------------------------------------
+
+describe('buildDaemonEnv', () => {
+  let tempHome: string;
+  let daemon: Daemon;
+
+  beforeEach(async () => {
+    tempHome = createTempHome();
+    mockHomeRef.current = tempHome;
+    stubStateDir(tempHome);
+    daemon = await importDaemon();
+  });
+
+  afterEach(() => {
+    mockHomeRef.current = '';
+    rmSync(tempHome, { recursive: true, force: true });
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('injects both passphrase variables from the User-scope fallback', () => {
+    const values: Record<string, string> = {
+      SAROS_PASSPHRASE: 'new-format-passphrase',
+      OPENCODE_GO_ENCRYPTION_KEY: 'legacy-passphrase',
+    };
+    const readUserEnv = vi.fn((name: string) => values[name]);
+
+    const env = daemon.buildDaemonEnv({ PATH: '/usr/bin' }, readUserEnv);
+
+    expect(env.SAROS_PASSPHRASE).toBe('new-format-passphrase');
+    expect(env.OPENCODE_GO_ENCRYPTION_KEY).toBe('legacy-passphrase');
+    expect(env.PATH).toBe('/usr/bin');
+    expect(env.NODE_ENV).toBe('production');
+    expect(env.SAROS_DAEMON).toBe('1');
+  });
+
+  it('keeps values already present in the process env when the fallback finds nothing', () => {
+    const env = daemon.buildDaemonEnv(
+      { SAROS_PASSPHRASE: 'from-process', OPENCODE_GO_ENCRYPTION_KEY: 'legacy-from-process' },
+      () => undefined,
+    );
+
+    expect(env.SAROS_PASSPHRASE).toBe('from-process');
+    expect(env.OPENCODE_GO_ENCRYPTION_KEY).toBe('legacy-from-process');
+  });
+
+  it('omits unset passphrase variables instead of setting them to undefined', () => {
+    const env = daemon.buildDaemonEnv({}, () => undefined);
+
+    expect('SAROS_PASSPHRASE' in env).toBe(false);
+    expect('OPENCODE_GO_ENCRYPTION_KEY' in env).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // probeProxyHealth
 // ---------------------------------------------------------------------------
 
@@ -1507,6 +1563,68 @@ describe('daemonStart', () => {
     ]);
     expect(options.cwd).toBe('/opt/global/node_modules/saros-proxy/dist');
     await vi.advanceTimersByTimeAsync(2000);
+  });
+
+  it('forwards both passphrase variables to the child', async () => {
+    stubHealthDown();
+    mockSpawn.mockClear();
+    vi.spyOn(process, 'kill').mockImplementation(() => true);
+    vi.useFakeTimers();
+    vi.stubEnv('SAROS_PASSPHRASE', 'process-passphrase');
+    vi.stubEnv('OPENCODE_GO_ENCRYPTION_KEY', 'process-legacy-passphrase');
+
+    await daemon.daemonStart(undefined, undefined, { exitOnComplete: false });
+
+    const [, , options] = mockSpawn.mock.calls.at(-1) as unknown as [
+      string,
+      string[],
+      { env: Record<string, string | undefined> },
+    ];
+    expect(options.env.SAROS_PASSPHRASE).toBe('process-passphrase');
+    expect(options.env.OPENCODE_GO_ENCRYPTION_KEY).toBe('process-legacy-passphrase');
+    await vi.advanceTimersByTimeAsync(2000);
+  });
+
+  it('reads SAROS_PASSPHRASE from the User-scope registry when the process env lacks it', async () => {
+    await withPlatform('win32', async () => {
+      stubHealthDown();
+      mockSpawn.mockClear();
+      mockExecFileSync.mockClear();
+      mockExecFileSync.mockImplementation(() =>
+        Buffer.from(
+          'HKEY_CURRENT_USER\\Environment\n    SAROS_PASSPHRASE    REG_SZ    registry-passphrase\n',
+        ),
+      );
+      vi.spyOn(process, 'kill').mockImplementation(() => true);
+      vi.useFakeTimers();
+
+      const savedPassphrase = process.env.SAROS_PASSPHRASE;
+      const savedLegacy = process.env.OPENCODE_GO_ENCRYPTION_KEY;
+      delete process.env.SAROS_PASSPHRASE;
+      delete process.env.OPENCODE_GO_ENCRYPTION_KEY;
+      try {
+        await daemon.daemonStart(undefined, undefined, { exitOnComplete: false });
+
+        const [, , options] = mockSpawn.mock.calls.at(-1) as unknown as [
+          string,
+          string[],
+          { env: Record<string, string | undefined> },
+        ];
+        expect(options.env.SAROS_PASSPHRASE).toBe('registry-passphrase');
+        expect(options.env.OPENCODE_GO_ENCRYPTION_KEY).toBeUndefined();
+        expect(mockExecFileSync).toHaveBeenCalledWith(
+          'reg',
+          ['query', 'HKCU\\Environment', '/v', 'SAROS_PASSPHRASE'],
+          { windowsHide: true, stdio: 'pipe', timeout: 5000 },
+        );
+        await vi.advanceTimersByTimeAsync(2000);
+      } finally {
+        if (savedPassphrase === undefined) delete process.env.SAROS_PASSPHRASE;
+        else process.env.SAROS_PASSPHRASE = savedPassphrase;
+        if (savedLegacy === undefined) delete process.env.OPENCODE_GO_ENCRYPTION_KEY;
+        else process.env.OPENCODE_GO_ENCRYPTION_KEY = savedLegacy;
+      }
+    });
   });
 
   it('reports a spawn error as a start failure without writing a PID', async () => {

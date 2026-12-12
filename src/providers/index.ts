@@ -107,3 +107,14 @@ export function extractKeys(text: string): string[] {
   const matches = text.match(/(?:oc_sk_|user_|sk-)[A-Za-z0-9_-]{16,}/g) ?? [];
   return [...new Set(matches)];
 }
+
+/**
+ * Load the model catalogs of the configured providers once at startup, so
+ * affinity and native-id rewrites are ready before the first request. Never
+ * rejects: a failed fetch leaves the provider's lazy warm-up to retry.
+ */
+export async function warmProviderCatalogs(providerIds: Iterable<ProviderId>): Promise<void> {
+  const wanted = new Set(providerIds);
+  const warmups = ALL_PROVIDERS.filter((p) => wanted.has(p.id)).map((p) => p.warmCatalog?.());
+  await Promise.allSettled(warmups);
+}

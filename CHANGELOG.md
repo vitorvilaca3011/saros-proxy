@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-12
+
+### Changed
+
+- **`saros-proxy setup` now seals keys as `enc:v1:` envelopes and points at `SAROS_PASSPHRASE`.** Configs with legacy `enc:scrypt:` keys still open with `OPENCODE_GO_ENCRYPTION_KEY`.
+
+### Fixed
+
+- **A provider that does not serve the requested model no longer ends the request.**
+  A 4xx that rejects the model itself (`Model … not supported`, `unsupported_model`,
+  `ModelError`) is retried on a key of another provider, and that provider is
+  skipped for the rest of the request; providers the catalog accepts are tried
+  first. `MODEL_NOT_IN_PLAN` skips only the key, so another key of the same
+  provider can still serve. The rejecting key is not penalised, and when the
+  failover does not succeed the client gets the original rejection. Other 4xx
+  (e.g. `Parameter 'tools' is not supported`), `@provider`-pinned models and pools
+  with no other provider still return the upstream error unchanged.
+- **A failed CommandCode catalog warm-up is retried.** The warm-up ran once per
+  process, so a fetch lost to a network blip left the catalog empty until restart:
+  bare ids such as `deepseek-v4.1-flash` kept rotating onto CommandCode unprefixed
+  and came back `400 Model "…" is not supported on this endpoint`. The fetch is
+  now retried at most every 30s while the catalog is missing, and `serve` loads the
+  catalogs of the configured providers at startup, so the first request after a
+  (re)start no longer goes out with the bare id.
+
 ## [1.6.0] - 2026-12-08
 
 ### Added
@@ -958,7 +983,8 @@ First stable release. The public surface — the `/v1/*` and `/zen/go/v1/*` rout
 - Hop-by-hop header sanitization
 - Non-root Docker user
 
-[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.4.1...v1.5.0

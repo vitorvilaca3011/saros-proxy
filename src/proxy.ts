@@ -17,6 +17,8 @@ import {
   createProxyState,
   selectKeyForRequest,
   failoverRequest,
+  failoverAfterModelRejection,
+  modelRejectionScope,
   completeRequest,
   markKeyFailed,
   markKeySucceeded,
@@ -557,6 +559,15 @@ interface RetryContext {
   attempt: number;
   /** In-memory access buffer; absent when SAROS_DEBUG_BUFFER=0. */
   recentRequests?: RecentRequestBuffer;
+  /** Attempt budget of the retry loop. */
+  maxRetries: number;
+  /** Key already chosen for the next attempt (failover after a model rejection). */
+  nextKey?: KeySnapshot;
+  /**
+   * First upstream model rejection. When the failover it triggered does not
+   * succeed, the client gets this error — never worse off than without it.
+   */
+  rejection?: { status: number; body: string };
 }
 
 type AttemptResult =
@@ -596,6 +607,7 @@ async function executeWithRetry(opts: {
     startedAt: Date.now(),
     attempt: 0,
     recentRequests: opts.recentRequests,
+    maxRetries: opts.maxRetries,
   };
 
   let lastError: Error | null = null;
@@ -606,14 +618,19 @@ async function executeWithRetry(opts: {
     lastError = result.lastError;
   }
 
-  return handleAllRetriesFailed(ctx, opts.maxRetries, lastError);
+  return ctx.rejection
+    ? buildRejectionResponse(ctx, ctx.rejection)
+    : handleAllRetriesFailed(ctx, opts.maxRetries, lastError);
 }
 
 async function executeSingleAttempt(attempt: number, ctx: RetryContext): Promise<AttemptResult> {
   ctx.attempt = attempt;
   const key = pickKey(ctx, attempt);
   if (!key) {
-    return { kind: 'done', response: buildNoKeysResponse(ctx, attempt) };
+    const response = ctx.rejection
+      ? buildRejectionResponse(ctx, ctx.rejection)
+      : buildNoKeysResponse(ctx, attempt);
+    return { kind: 'done', response };
   }
 
   logKeyAttempt(ctx.requestId, key, attempt, ctx.kind);
@@ -703,6 +720,11 @@ async function executeSingleAttempt(attempt: number, ctx: RetryContext): Promise
 }
 
 function pickKey(ctx: RetryContext, attempt: number): KeySnapshot | null {
+  if (ctx.nextKey) {
+    const key = ctx.nextKey;
+    ctx.nextKey = undefined;
+    return key;
+  }
   return attempt === 0
         ? selectKeyForRequest(ctx.state, ctx.requestId, ctx.modelId, ctx.path)
     : failoverRequest(ctx.state, ctx.requestId);
@@ -753,6 +775,9 @@ async function handleUpstreamErrorResponse(
   captureFailedRequest(ctx, response.status, errorBody);
 
   if (errorType === 'RequestFault') {
+    const next = failoverOnModelRejection(ctx, key, response.status, errorBody);
+    if (next) return next;
+    if (ctx.rejection) return { kind: 'done', response: buildRejectionResponse(ctx, ctx.rejection) };
     // Client error — don't retry, don't penalise the key
     completeRequest(ctx.state, ctx.requestId, false);
     logRequestComplete(ctx, response.status, key.label);
@@ -768,6 +793,39 @@ async function handleUpstreamErrorResponse(
     ? new Error(`Upstream error ${response.status}: ${redactSecrets(errorBody).slice(0, 200)}`)
     : null;
   return { kind: 'retry', lastError };
+}
+
+/**
+ * The upstream refused the model (not the request): retry on a key that may
+ * serve it — another provider, or another key of the same provider for plan
+ * gating — when one exists and the attempt budget allows. The rejecting key
+ * is not penalised; it still serves its other models.
+ */
+function failoverOnModelRejection(
+  ctx: RetryContext,
+  key: KeySnapshot,
+  status: number,
+  errorBody: string,
+): AttemptResult | null {
+  const scope = modelRejectionScope(status, errorBody);
+  if (!scope || ctx.attempt + 1 >= ctx.maxRetries) return null;
+  const next = failoverAfterModelRejection(ctx.state, ctx.requestId, scope);
+  if (!next) return null;
+  logger.warn(
+    { requestId: ctx.requestId, model: ctx.modelId, from: key.label, to: next.label, scope, status },
+    'model refused upstream, failing over',
+  );
+  ctx.rejection ??= { status, body: errorBody };
+  ctx.nextKey = next;
+  return { kind: 'retry', lastError: null };
+}
+
+/** The failover after a model rejection did not succeed: return that rejection. */
+function buildRejectionResponse(ctx: RetryContext, rejection: { status: number; body: string }): Response {
+  const lastKeyLabel = ctx.state.activeRequests.get(ctx.requestId)?.currentKey?.label ?? null;
+  completeRequest(ctx.state, ctx.requestId, false);
+  logRequestComplete(ctx, rejection.status, lastKeyLabel);
+  return buildClientErrorResponse(rejection.status, rejection.body, ctx.requestId);
 }
 
 function handleNetworkError(err: unknown, ctx: RetryContext, key: KeySnapshot): AttemptResult {

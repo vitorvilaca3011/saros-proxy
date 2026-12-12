@@ -43,6 +43,7 @@ import { checkForUpdate } from './update-check.js';
 import { loadConfig, resolveSarosStateDir, type ProxyConfig } from '../config.js';
 import { DAEMON_SYNC_TIMEOUT_MS } from '../constants.js';
 import { syncModelsInAllHarnesses, readHarnessSettings } from './harness-sync.js';
+import { ENV_PASSPHRASE } from '../secrets/source.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -118,6 +119,31 @@ function readWindowsUserEnv(name: string): string | undefined {
  */
 function getEnv(name: string): string | undefined {
   return process.env[name] ?? readWindowsUserEnv(name);
+}
+
+/**
+ * Environment for the detached child. The User-scope fallback is injected as
+ * well because a variable set with `setx` / SetEnvironmentVariable is not
+ * visible to the already-running shell that starts the daemon. Both
+ * passphrase variables are carried: `SAROS_PASSPHRASE` unlocks `enc:v1:`
+ * envelopes and the legacy `OPENCODE_GO_ENCRYPTION_KEY` still unlocks
+ * `enc:scrypt:` configs. Pure so the fallback is testable without Windows.
+ */
+export function buildDaemonEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  readUserEnv: (name: string) => string | undefined,
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {
+    ...baseEnv,
+    NODE_ENV: 'production',
+    // The child has no terminal: never try the TTY passphrase prompt there.
+    SAROS_DAEMON: '1',
+  };
+  const passphrase = readUserEnv(ENV_PASSPHRASE);
+  if (passphrase) env[ENV_PASSPHRASE] = passphrase;
+  const legacyKey = readUserEnv('OPENCODE_GO_ENCRYPTION_KEY');
+  if (legacyKey) env.OPENCODE_GO_ENCRYPTION_KEY = legacyKey;
+  return env;
 }
 
 // ---------------------------------------------------------------------------
@@ -726,14 +752,7 @@ export async function daemonStart(
 
   // Spawn detached child (no console window on Windows)
   // Read env vars from registry if not in process.env (Windows User-scope fix)
-  const env: Record<string, string | undefined> = {
-    ...process.env,
-    NODE_ENV: 'production',
-    // The child has no terminal: never try the TTY passphrase prompt there.
-    SAROS_DAEMON: '1',
-  };
-  const encKey = getEnv('OPENCODE_GO_ENCRYPTION_KEY');
-  if (encKey) env.OPENCODE_GO_ENCRYPTION_KEY = encKey;
+  const env = buildDaemonEnv(process.env, getEnv);
 
   // Child stdout carries pino, stderr carries node's uncaught-exception
   // reporter and startup errors. Both are the same daemon.log descriptor and
