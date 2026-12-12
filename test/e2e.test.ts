@@ -1526,3 +1526,63 @@ describe('13. reasoning_effort sanitization', () => {
     warn.mockRestore();
   });
 });
+
+// -----------------------------------------------------------------------
+// 14. Cross-provider failover when a provider rejects the model
+// -----------------------------------------------------------------------
+
+describe('14. cross-provider failover on an unsupported model', () => {
+  const CC_KEY = `user_e2e-${'c'.repeat(24)}`;
+  const OC_KEY = 'sk-e2e-test-1111111111111111';
+  let proxy: ProxyContext;
+
+  beforeAll(async () => {
+    const cfg = baseConfig(upstreamPort);
+    cfg.keys = [
+      { label: 'cc', key: CC_KEY, provider: 'commandcode' },
+      { label: 'oc', key: OC_KEY, provider: 'opencode-go' },
+    ];
+    cfg.upstreams = { commandcode: `http://127.0.0.1:${upstreamPort}` };
+    proxy = await startProxy(cfg);
+  });
+  afterAll(async () => { await proxy.close(); });
+
+  function chat(): Promise<Response> {
+    return pf(proxy.port, '/zen/go/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'e2e-shared-model',
+        messages: [{ role: 'user', content: 'hi' }],
+        stream: false,
+      }),
+    });
+  }
+
+  // Regression: a 400 "not supported on this endpoint" from commandcode reached
+  // the client although the opencode-go key could serve the model.
+  it('retries on the other provider instead of returning the 400', async () => {
+    mockControl.setResponse(
+      `Bearer ${CC_KEY}`,
+      400,
+      JSON.stringify({ error: 'Model "e2e-shared-model" is not supported on this endpoint.' }),
+    );
+    // Two requests so at least one starts on commandcode.
+    const statuses = [(await chat()).status, (await chat()).status];
+
+    expect(statuses).toEqual([200, 200]);
+    const auths = chatRequests().map((r) => r.auth);
+    // Every request ends on opencode-go; commandcode was tried at least once.
+    expect(auths.filter((a) => a === `Bearer ${OC_KEY}`).length).toBe(2);
+    expect(auths.filter((a) => a === `Bearer ${CC_KEY}`).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('still returns a generic 400 without retrying', async () => {
+    mockControl.setDefaultResponse(400, JSON.stringify({ error: 'messages: invalid role' }));
+
+    const res = await chat();
+
+    expect(res.status).toBe(400);
+    expect(chatRequests().length).toBe(1);
+  });
+});

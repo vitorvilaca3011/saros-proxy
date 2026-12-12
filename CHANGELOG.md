@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A provider that does not serve the requested model no longer ends the request.**
+  A 4xx that rejects the model itself (`not supported`, `unsupported_model`,
+  `MODEL_NOT_IN_PLAN`) is retried on a key of another provider, and that provider
+  is skipped for the rest of the request. The rejecting key is not penalised.
+  Other 4xx, `@provider`-pinned models and pools with no other provider still
+  return the upstream error unchanged.
 - **A failed CommandCode catalog warm-up is retried.** The warm-up ran once per
   process, so a fetch lost to a network blip left the catalog empty until restart:
   bare ids such as `deepseek-v4.1-flash` kept rotating onto CommandCode unprefixed

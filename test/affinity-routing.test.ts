@@ -3,7 +3,15 @@
  * (mixed-provider key pools) and the @provider suffix routing shim.
  */
 import { describe, it, expect } from 'vitest';
-import { createProxyState, selectKeyForRequest, failoverRequest, markKeyFailed, type ProxyState } from '../src/proxy-logic.js';
+import {
+  createProxyState,
+  selectKeyForRequest,
+  failoverRequest,
+  failoverToOtherProvider,
+  isUnsupportedModelError,
+  markKeyFailed,
+  type ProxyState,
+} from '../src/proxy-logic.js';
 import {
   parseProviderSuffix,
   stripProviderSuffix,
@@ -200,5 +208,71 @@ describe('suffix-routed upstream resolution', () => {
     const og = getProvider('opencode-go')!;
     const url = resolveUpstreamUrl(baseConfig, og, '/zen/go/v1/chat/completions');
     expect(url).toBe('https://opencode.ai/zen/go/v1/chat/completions');
+  });
+});
+
+describe('cross-provider failover on an unsupported model', () => {
+  const NOT_SUPPORTED = '{"error":"Model \\"deepseek-v4.1-flash\\" is not supported on this endpoint."}';
+
+  it.each([
+    [400, NOT_SUPPORTED, true],
+    [400, '{"error":{"code":"unsupported_model"}}', true],
+    [403, '{"error":{"code":"MODEL_NOT_IN_PLAN"}}', true],
+    [401, '{"type":"ModelError","message":"Model gpt-x is not supported"}', true],
+    [404, 'model not supported', true],
+    [400, '{"error":"Invalid JSON body"}', false],
+    [422, '{"error":"messages: required"}', false],
+    [500, NOT_SUPPORTED, false],
+  ])('isUnsupportedModelError(%i, %s) → %s', (status, body, expected) => {
+    expect(isUnsupportedModelError(status, body)).toBe(expected);
+  });
+
+  /** commandcode first in rotation, a second commandcode key, then opencode-go. */
+  function makeState(): ProxyState {
+    return createProxyState([
+      { label: 'cc', key: 'user_commandcode-key-000000', provider: 'commandcode' },
+      { label: 'cc2', key: 'user_commandcode-key-000002', provider: 'commandcode' },
+      { label: 'oc', key: 'sk-opencode-key-000000', provider: 'opencode-go' },
+    ]);
+  }
+
+  // Regression: commandcode answered 400 "not supported on this endpoint" and the
+  // request fault went straight to the client while opencode-go could serve it.
+  it('skips every key of the rejecting provider', () => {
+    const state = makeState();
+    expect(selectKeyForRequest(state, 'r1', 'deepseek-v4.1-flash')?.label).toBe('cc');
+    expect(failoverToOtherProvider(state, 'r1')?.label).toBe('oc');
+    // A later failover (e.g. 5xx on oc) must not return to the rejecting provider.
+    expect(failoverRequest(state, 'r1')).toBeNull();
+  });
+
+  it('trusts the upstream over a catalog that ruled the other provider out', () => {
+    const state = makeState();
+    state.affinityResolver = (provider) => (provider === 'commandcode' ? 'yes' : 'no');
+    expect(selectKeyForRequest(state, 'r1', 'deepseek-v4.1-flash')?.label).toBe('cc');
+    expect(failoverToOtherProvider(state, 'r1')?.label).toBe('oc');
+    // Affinity filter (commandcode only) AND rejected providers (not commandcode): nothing left.
+    expect(failoverRequest(state, 'r1')).toBeNull();
+  });
+
+  it('keeps the request context when no other provider has a key', () => {
+    const state = createProxyState([
+      { label: 'cc', key: 'user_commandcode-key-000000', provider: 'commandcode' },
+      { label: 'cc2', key: 'user_commandcode-key-000002', provider: 'commandcode' },
+    ]);
+    selectKeyForRequest(state, 'r1', 'deepseek-v4.1-flash');
+    expect(failoverToOtherProvider(state, 'r1')).toBeNull();
+    expect(selectKeyForRequest(state, 'r1')?.label).toBe('cc');
+  });
+
+  it('never leaves a pinned provider', () => {
+    const state = makeState();
+    selectKeyForRequest(state, 'r1', 'deepseek-v4.1-flash@commandcode');
+    expect(failoverToOtherProvider(state, 'r1')).toBeNull();
+    expect(selectKeyForRequest(state, 'r1')?.label).toBe('cc');
+  });
+
+  it('returns null for an unknown request', () => {
+    expect(failoverToOtherProvider(makeState(), 'missing')).toBeNull();
   });
 });

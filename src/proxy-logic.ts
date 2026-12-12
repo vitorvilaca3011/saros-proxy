@@ -128,6 +128,8 @@ interface RequestContext {
   providerFilter?: (provider: string) => boolean;
   /** True when the model is provider-pinned (@suffix) — tier-3 cross-provider fallback disabled. */
   pinned?: boolean;
+  /** Providers that rejected the model for this request; failover never returns to them. */
+  rejectedProviders?: Set<string>;
 }
 
 export interface ProxyState {
@@ -548,22 +550,9 @@ export function selectKeyForRequest(
   ctx.providerFilter = providerFilter;
   ctx.pinned = Boolean(parseModelSuffix(modelId));
 
-  // Tier 1: prefer a key not booked by another active request (spread load)
-  const excludeLabels = new Set(ctx.triedKeys);
-  const booked = buildBookedLabels(state);
-  for (const label of booked) {
-    excludeLabels.add(label);
-  }
-
-  let snapshot = findNextKey(state, excludeLabels, providerFilter, false);
-
-  // Tier 2: all healthy preferred keys are booked — share one via
-  // round-robin. Better to share a key than return 503 when concurrent
-  // requests outnumber the key pool. This tier may fall back to an exhausted
-  // key when no healthy one exists at all.
-  if (!snapshot) {
-    snapshot = findNextKey(state, new Set(ctx.triedKeys), providerFilter);
-  }
+  // Tiers 1–2: an unbooked healthy key (spread load), else share a booked
+  // one — better than a 503 when concurrent requests outnumber the pool.
+  let snapshot = findUntriedKey(state, ctx, providerFilter);
 
   // Tier 3: preferred providers exhausted → fall back to any provider
   // (pinned requests exempt: a @provider suffix or messages-only model
@@ -597,28 +586,73 @@ export function failoverRequest(
   // The provider preference was fixed when the request context was created;
   // failover re-applies it so cross-provider failover can't pick a key that
   // cannot serve the (possibly rewritten) model id.
-  const filter = ctx.providerFilter;
-  const excludeLabels = new Set(ctx.triedKeys);
-  const booked = buildBookedLabels(state);
-  for (const label of booked) {
-    excludeLabels.add(label);
-  }
+  const notRejected = rejectedProviderFilter(ctx);
+  const filter = andFilters(ctx.providerFilter, notRejected);
 
-  let snapshot = findNextKey(state, excludeLabels, filter, false);
-
-  // Tier 2: all remaining healthy preferred keys are booked — share one.
-  // Still respects per-request triedKeys (don't re-use a key this
-  // request already failed on). May fall back to an exhausted key only when
-  // no healthy candidate exists.
-  if (!snapshot) {
-    snapshot = findNextKey(state, new Set(ctx.triedKeys), filter);
-  }
+  let snapshot = findUntriedKey(state, ctx, filter);
 
   // Tier 3: exhausted → any provider, unless the model is provider-pinned.
+  // A provider that rejected the model stays excluded.
   if (!snapshot && !ctx.pinned) {
-    snapshot = findNextKey(state, new Set(ctx.triedKeys));
+    snapshot = findNextKey(state, new Set(ctx.triedKeys), notRejected);
   }
 
+  ctx.currentKey = snapshot;
+  return snapshot;
+}
+
+/**
+ * Tier 1 (a healthy key no other active request has booked), then tier 2
+ * (share a booked key; may fall back to an exhausted one). Keys this request
+ * already tried are always skipped.
+ */
+function findUntriedKey(
+  state: ProxyState,
+  ctx: RequestContext,
+  filter?: (provider: string) => boolean,
+): KeySnapshot | null {
+  const excludeLabels = new Set([...ctx.triedKeys, ...buildBookedLabels(state)]);
+  return findNextKey(state, excludeLabels, filter, false)
+    ?? findNextKey(state, new Set(ctx.triedKeys), filter);
+}
+
+function rejectedProviderFilter(ctx: RequestContext): ((provider: string) => boolean) | undefined {
+  const rejected = ctx.rejectedProviders;
+  return rejected ? (provider) => !rejected.has(provider) : undefined;
+}
+
+function andFilters(
+  a?: (provider: string) => boolean,
+  b?: (provider: string) => boolean,
+): ((provider: string) => boolean) | undefined {
+  if (!a || !b) return a ?? b;
+  return (provider) => a(provider) && b(provider);
+}
+
+/**
+ * Cross-provider failover after the current key's provider rejected the
+ * model (see isUnsupportedModelError). Picks a key of a provider that has not
+ * rejected it for this request; the rejecting provider is excluded from every
+ * later failover too. Returns null — leaving the context untouched — when the
+ * model is provider-pinned or no other provider has a usable key, so the
+ * caller can hand the upstream's own error to the client.
+ */
+export function failoverToOtherProvider(
+  state: ProxyState,
+  requestId: string,
+): KeySnapshot | null {
+  const ctx = state.activeRequests.get(requestId);
+  if (!ctx?.currentKey || ctx.pinned) return null;
+
+  const current = ctx.currentKey;
+  const rejected = new Set(ctx.rejectedProviders ?? []);
+  rejected.add(current.provider);
+  const probe: RequestContext = { ...ctx, triedKeys: [...ctx.triedKeys, current.label] };
+  const snapshot = findUntriedKey(state, probe, (provider) => !rejected.has(provider));
+  if (!snapshot) return null;
+
+  ctx.triedKeys = probe.triedKeys;
+  ctx.rejectedProviders = rejected;
   ctx.currentKey = snapshot;
   return snapshot;
 }
@@ -824,6 +858,20 @@ export function describeKeys(state: ProxyState, now = Date.now()): KeyHealthRepo
  *                      restriction, found live on commandcode)
  *  everything else   → ServerFault
  */
+/** Upstream wording for "this provider does not serve that model". */
+const UNSUPPORTED_MODEL_BODY = /not supported|unsupported_model|MODEL_NOT_IN_PLAN/i;
+
+/**
+ * True when a 4xx rejects the model itself (unknown on this provider, or not
+ * in the key's plan) rather than the request shape. Another provider may serve
+ * the same model, so this is the one request fault worth a cross-provider
+ * retry; any other 4xx would fail the same way on every key.
+ */
+export function isUnsupportedModelError(status: number, body: string): boolean {
+  if (status < 400 || status > 404) return false;
+  return UNSUPPORTED_MODEL_BODY.test(body);
+}
+
 export function classifyHttpError(status: number, _body?: string): ErrorType {
   if (status === 401) {
     // opencode-go returns 401 ModelError for UNKNOWN MODELS (verified live:

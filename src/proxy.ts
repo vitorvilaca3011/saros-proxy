@@ -17,6 +17,8 @@ import {
   createProxyState,
   selectKeyForRequest,
   failoverRequest,
+  failoverToOtherProvider,
+  isUnsupportedModelError,
   completeRequest,
   markKeyFailed,
   markKeySucceeded,
@@ -557,6 +559,10 @@ interface RetryContext {
   attempt: number;
   /** In-memory access buffer; absent when SAROS_DEBUG_BUFFER=0. */
   recentRequests?: RecentRequestBuffer;
+  /** Attempt budget of the retry loop. */
+  maxRetries: number;
+  /** Key already chosen for the next attempt (cross-provider failover). */
+  nextKey?: KeySnapshot;
 }
 
 type AttemptResult =
@@ -596,6 +602,7 @@ async function executeWithRetry(opts: {
     startedAt: Date.now(),
     attempt: 0,
     recentRequests: opts.recentRequests,
+    maxRetries: opts.maxRetries,
   };
 
   let lastError: Error | null = null;
@@ -703,6 +710,11 @@ async function executeSingleAttempt(attempt: number, ctx: RetryContext): Promise
 }
 
 function pickKey(ctx: RetryContext, attempt: number): KeySnapshot | null {
+  if (ctx.nextKey) {
+    const key = ctx.nextKey;
+    ctx.nextKey = undefined;
+    return key;
+  }
   return attempt === 0
         ? selectKeyForRequest(ctx.state, ctx.requestId, ctx.modelId, ctx.path)
     : failoverRequest(ctx.state, ctx.requestId);
@@ -753,6 +765,8 @@ async function handleUpstreamErrorResponse(
   captureFailedRequest(ctx, response.status, errorBody);
 
   if (errorType === 'RequestFault') {
+    const next = failoverOnUnsupportedModel(ctx, key, response.status, errorBody);
+    if (next) return next;
     // Client error — don't retry, don't penalise the key
     completeRequest(ctx.state, ctx.requestId, false);
     logRequestComplete(ctx, response.status, key.label);
@@ -768,6 +782,34 @@ async function handleUpstreamErrorResponse(
     ? new Error(`Upstream error ${response.status}: ${redactSecrets(errorBody).slice(0, 200)}`)
     : null;
   return { kind: 'retry', lastError };
+}
+
+/**
+ * The provider rejected the model (not the request): retry on a key of
+ * another provider when one exists and the attempt budget allows. The
+ * rejecting key is not penalised — it still serves its other models.
+ */
+function failoverOnUnsupportedModel(
+  ctx: RetryContext,
+  key: KeySnapshot,
+  status: number,
+  errorBody: string,
+): AttemptResult | null {
+  if (ctx.attempt + 1 >= ctx.maxRetries || !isUnsupportedModelError(status, errorBody)) return null;
+  const next = failoverToOtherProvider(ctx.state, ctx.requestId);
+  if (!next) return null;
+  logger.warn(
+    {
+      requestId: ctx.requestId,
+      model: ctx.modelId,
+      from: key.provider,
+      to: next.provider,
+      status,
+    },
+    'model not served by provider, failing over to another provider',
+  );
+  ctx.nextKey = next;
+  return { kind: 'retry', lastError: null };
 }
 
 function handleNetworkError(err: unknown, ctx: RetryContext, key: KeySnapshot): AttemptResult {
