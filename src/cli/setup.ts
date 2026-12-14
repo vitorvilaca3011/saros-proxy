@@ -342,6 +342,61 @@ function closeChildStreams(child: ChildProcess): void {
   child.stderr?.destroy();
 }
 
+/** Signals the smoke test must clean up before the CLI dies. */
+const SMOKE_SIGNALS: readonly NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
+
+/**
+ * Install SIGINT/SIGTERM cleanup for the lifetime of the smoke test.
+ *
+ * The proxy leads its own process group, so a Ctrl+C reaches the CLI only and
+ * would leave the proxy serving. Handlers go in before `spawn` so an interrupt
+ * landing while the child is being created is still caught; the child lookup
+ * is deferred for that reason. Each handler kills the tree, removes both
+ * handlers and re-raises the signal, so the CLI still reports the interrupt
+ * (130 for SIGINT, 143 for SIGTERM) instead of exiting cleanly.
+ */
+function installSignalCleanup(childRef: () => ChildProcess | undefined): () => void {
+  const listeners: Array<[NodeJS.Signals, () => void]> = [];
+  const detach = (): void => {
+    for (const [signal, handler] of listeners) {
+      process.removeListener(signal, handler);
+    }
+  };
+
+  for (const signal of SMOKE_SIGNALS) {
+    const handler = (): void => {
+      const child = childRef();
+      if (child) {
+        killProcessTree(child);
+        closeChildStreams(child);
+      }
+      detach();
+      process.kill(process.pid, signal);
+    };
+    process.once(signal, handler);
+    listeners.push([signal, handler]);
+  }
+  return detach;
+}
+
+/**
+ * Test seam: record the smoke proxy's pid for the harness that owns the CLI.
+ *
+ * The proxy leads its own process group, so a harness that loses the CLI (a
+ * failed assertion) cannot reach it with a group kill of the CLI; it reads
+ * this file and kills the recorded group instead. Inert unless
+ * SAROS_SMOKE_PID_FILE is set.
+ */
+function recordSmokePid(child: ChildProcess): void {
+  const pidFile = process.env.SAROS_SMOKE_PID_FILE;
+  if (!pidFile || !child.pid) return;
+  try {
+    writeFileSync(pidFile, String(child.pid), { encoding: 'utf-8', mode: 0o600 });
+  } catch (err) {
+    ui.warn(`Could not record the smoke proxy pid in ${pidFile}: ${err}`);
+  }
+}
+
 interface ProxyCommand {
   command: string;
   args: string[];
@@ -380,11 +435,27 @@ function buildProxyCommand(port: number, configPath: string | undefined): ProxyC
   if (hasLocalTsx) {
     return { command: process.execPath, args: [tsxCli, entryPoint, ...serveArgs], shell: false, detached: true };
   }
-  return { command: 'npx tsx', args: [entryPoint, ...serveArgs], shell: true, detached: true };
+
+  // No repo-local tsx: npx resolves one. Paths can contain spaces, so this
+  // branch runs one fully quoted command string through the shell, like the
+  // Windows branch (args stays empty: shell:true with separate args is
+  // deprecated and concatenated unquoted, DEP0190).
+  const configFlag = configPath ? ` --config "${configPath}"` : '';
+  return {
+    command: `npx tsx "${entryPoint}" serve --port ${port}${configFlag}`,
+    args: [],
+    shell: true,
+    detached: true,
+  };
 }
 
 export async function testProxy(port: number, timeoutMs = 20_000, cwd = PACKAGE_ROOT, encryptionKey?: string, configPath?: string): Promise<void> {
   return new Promise((resolve, reject) => {
+    // Handlers go in before the child exists: a Ctrl+C landing while spawn()
+    // runs still has to reap the proxy's own process group.
+    const smokeTarget: { child?: ChildProcess } = {};
+    const removeSignalCleanup = installSignalCleanup(() => smokeTarget.child);
+
     const { command, args, shell, detached } = buildProxyCommand(port, configPath);
     const child: ChildProcess = spawn(command, args, {
       cwd,
@@ -403,19 +474,31 @@ export async function testProxy(port: number, timeoutMs = 20_000, cwd = PACKAGE_
           : {}),
       },
     });
+    smokeTarget.child = child;
+
+    recordSmokePid(child);
 
     let started = false;
     let timedOut = false;
     let resolved = false;
+    let exitFallback: NodeJS.Timeout | undefined;
+
+    const finish = (error?: Error): void => {
+      if (resolved) return;
+      resolved = true;
+      clearTimeout(timer);
+      clearInterval(pollId);
+      clearTimeout(exitFallback);
+      removeSignalCleanup();
+      if (error) reject(error);
+      else resolve();
+    };
 
     const timer = setTimeout(() => {
       timedOut = true;
       killProcessTree(child);
       closeChildStreams(child);
-      if (!resolved) {
-        resolved = true;
-        reject(new Error('Proxy did not start within the allotted time.'));
-      }
+      finish(new Error('Proxy did not start within the allotted time.'));
     }, timeoutMs);
 
     // Collect stderr for error reporting
@@ -438,6 +521,9 @@ export async function testProxy(port: number, timeoutMs = 20_000, cwd = PACKAGE_
         if (res.ok) {
           // Parse JSON first — don't mark as started until we confirm it's our proxy
           const data = await res.json();
+          // A poll in flight when the timeout or a signal settled the promise
+          // must not run the success path on top of it.
+          if (timedOut || resolved) return;
 
           started = true;
           clearTimeout(timer);
@@ -453,18 +539,9 @@ export async function testProxy(port: number, timeoutMs = 20_000, cwd = PACKAGE_
           // listener goes first, and the pipes are closed right after the
           // kill: a survivor that inherited them would keep the event loop
           // alive, so the promise must not depend on EOF to settle.
-          let exitFallback: NodeJS.Timeout | undefined;
-          const settle = (): void => {
-            if (resolved) return;
-            resolved = true;
-            resolve();
-          };
-          child.once('exit', () => {
-            clearTimeout(exitFallback);
-            settle();
-          });
+          child.once('exit', () => finish());
           // Fallback: if exit doesn't fire within 2s, resolve anyway
-          exitFallback = setTimeout(settle, 2000);
+          exitFallback = setTimeout(() => finish(), 2000);
           killProcessTree(child);
           closeChildStreams(child);
         }
@@ -474,23 +551,16 @@ export async function testProxy(port: number, timeoutMs = 20_000, cwd = PACKAGE_
     }, 400);
 
     child.on('error', (err) => {
-      clearTimeout(timer);
-      clearInterval(pollId);
-      if (!started && !resolved) {
-        resolved = true;
-        reject(new Error(`Failed to start proxy process: ${err.message}`));
-      }
       closeChildStreams(child);
+      if (!started && !resolved) {
+        finish(new Error(`Failed to start proxy process: ${err.message}`));
+      }
     });
 
-    child.on('exit', (code, signal) => {
-      clearTimeout(timer);
-      clearInterval(pollId);
-
+    child.on('exit', (code) => {
       // If child exits before we detected it as started, that's a failure
       // (on Windows with shell:true, exit code may be 0 even when proxy failed)
       if (!started && !resolved) {
-        resolved = true;
         let hint: string;
         if (stderrBuf.includes('EADDRINUSE')) {
           hint = `Port ${port} is already in use. Choose a different port.`;
@@ -500,7 +570,7 @@ export async function testProxy(port: number, timeoutMs = 20_000, cwd = PACKAGE_
           const stderrSuffix = stderrBuf ? `\n  Stderr: ${stderrBuf.slice(0, 500)}` : '';
           hint = `Proxy exited with code ${code}${stderrSuffix}`;
         }
-        reject(new Error(hint));
+        finish(new Error(hint));
       }
       closeChildStreams(child);
     });

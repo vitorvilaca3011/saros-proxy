@@ -168,7 +168,12 @@ function getRandomPort(): Promise<number> {
   });
 }
 
-/** Kill the CLI and, on POSIX, the process group holding the proxy it spawned. */
+/**
+ * Kill the CLI and, on POSIX, the process group holding it.
+ *
+ * The smoke proxy leads its own group, so this is not enough once the CLI is
+ * gone; `reapSmokeProxy` covers that group.
+ */
 function killProcessGroup(child: ChildProcess, detached: boolean): void {
   if (!child.pid) return;
   if (!detached) {
@@ -187,18 +192,42 @@ function killProcessGroup(child: ChildProcess, detached: boolean): void {
 }
 
 /**
+ * Kill the smoke proxy's process group recorded by testProxy, if any.
+ *
+ * The product spawns the proxy in its own group, so it outlives a group kill
+ * of the CLI; the pid file is the only handle a harness keeps on it.
+ */
+function reapSmokeProxy(pidFile: string): void {
+  if (!existsSync(pidFile)) return;
+  const pid = Number.parseInt(readFileSync(pidFile, 'utf-8'), 10);
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Already gone: the normal path once the smoke test cleaned up.
+    }
+  }
+}
+
+/**
  * Spawn the real setup CLI through the repo-local tsx, outside the npx cache.
  *
- * POSIX: a dedicated process group, mirroring `testProxy`, so a final group
- * kill reaps the CLI and any proxy it left behind when an assertion failed.
+ * POSIX: a dedicated process group for the CLI, and SAROS_SMOKE_PID_FILE so
+ * testProxy records the proxy's own group; together they let cleanup reap both
+ * when an assertion failed.
  */
 function spawnSetupCli(port: number, configDir: string): {
   child: ChildProcess;
   detached: boolean;
+  pidFile: string;
   output: () => string;
 } {
   const root = pathResolve(dirname(fileURLToPath(import.meta.url)), '..');
   const detached = process.platform !== 'win32';
+  const pidFile = join(configDir, 'smoke.pid');
   const child = spawn(
     process.execPath,
     [
@@ -212,13 +241,18 @@ function spawnSetupCli(port: number, configDir: string): {
       '--quiet',
       '--config', configDir,
     ],
-    { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], detached },
+    {
+      cwd: root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached,
+      env: { ...process.env, SAROS_SMOKE_PID_FILE: pidFile },
+    },
   );
 
   let output = '';
   child.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
   child.stderr?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
-  return { child, detached, output: () => output };
+  return { child, detached, pidFile, output: () => output };
 }
 
 /**
@@ -227,14 +261,50 @@ function spawnSetupCli(port: number, configDir: string): {
  * `null` means the deadline passed first, so the caller can tell "hung" apart
  * from "exited non-zero" instead of waiting on vitest's timeout.
  */
-function waitForSetupExit(child: ChildProcess, deadlineMs: number): Promise<number | null> {
+function waitForSetupExit(
+  child: ChildProcess,
+  deadlineMs: number,
+): Promise<{ code: number | null; signal: NodeJS.Signals | null } | null> {
   return new Promise((resolveExit) => {
     const deadline = setTimeout(() => resolveExit(null), deadlineMs);
-    child.once('exit', (exitCode) => {
+    child.once('exit', (code, signal) => {
       clearTimeout(deadline);
-      resolveExit(exitCode);
+      resolveExit({ code, signal });
     });
   });
+}
+
+/** Wait until the CLI prints `text`; throws with the output on deadline. */
+async function waitForOutput(
+  run: { output: () => string },
+  text: string,
+  deadlineMs: number,
+): Promise<void> {
+  const deadline = Date.now() + deadlineMs;
+  while (!run.output().includes(text)) {
+    if (Date.now() >= deadline) {
+      throw new Error(`setup never printed "${text}". Output:\n${run.output()}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+/**
+ * Wait until testProxy records the smoke proxy's pid.
+ *
+ * The file is written after spawn and after the signal handlers are installed,
+ * so its presence proves an interrupt now reaches the cleanup path; the output
+ * marker alone can appear before testProxy has even spawned the child.
+ */
+async function waitForPidFile(pidFile: string, deadlineMs: number): Promise<number> {
+  const deadline = Date.now() + deadlineMs;
+  while (!existsSync(pidFile)) {
+    if (Date.now() >= deadline) throw new Error(`testProxy never recorded ${pidFile}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  const pid = Number.parseInt(readFileSync(pidFile, 'utf-8'), 10);
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`invalid pid in ${pidFile}: ${pid}`);
+  return pid;
 }
 
 /** Connect once: null when the port accepts, otherwise the socket error code. */
@@ -258,23 +328,21 @@ function connectError(port: number): Promise<string | null> {
 }
 
 /**
- * Require that nothing accepts TCP connections on the port.
+ * Require that nothing accepts TCP connections on the port for `durationMs`.
  *
- * A listener left behind answers the next setup's health check and keeps
- * serving clients, so "setup exited" alone does not prove the smoke test
- * cleaned up. Recheck for a moment: on Windows taskkill finishes after the
- * shell that testProxy waits on has already exited.
+ * A listener left behind binds only when tsx finishes compiling, up to a
+ * couple of seconds after the setup process is gone, so a single refused
+ * connect is not proof; keep probing for the whole window.
  */
-async function expectNoListener(port: number, waitMs = 3000): Promise<void> {
-  const deadline = Date.now() + waitMs;
+async function expectNoListener(port: number, context: string, durationMs: number): Promise<void> {
+  const deadline = Date.now() + durationMs;
   for (;;) {
     const error = await connectError(port);
-    if (error === 'ECONNREFUSED') return;
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `something still accepts connections on 127.0.0.1:${port} after setup exited (${error ?? 'connected'})`,
-      );
+    if (error !== 'ECONNREFUSED') {
+      const detail = error === null ? 'connected' : error;
+      throw new Error(`something accepts connections on 127.0.0.1:${port} ${context} (${detail})`);
     }
+    if (Date.now() >= deadline) return;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
@@ -909,20 +977,57 @@ describe('Non-interactive Setup', () => {
       try {
         // Real wall-clock deadline on purpose: the assertion is that the child
         // process ends, which only the platform clock can establish.
-        const code = await waitForSetupExit(run.child, 15_000);
+        const exit = await waitForSetupExit(run.child, 15_000);
         expect(
-          code,
+          exit?.code,
           `setup did not exit within 15s (code null = hung). Output:\n${run.output()}`,
         ).toBe(0);
 
-        await expectNoListener(port);
+        // A green exit alone is not enough: runSmokeTestIfEnabled downgrades a
+        // failed smoke test to a warning and still exits 0.
+        expect(run.output()).toContain('Smoke test passed');
+        await expectNoListener(port, 'after setup exited', 300);
         expect(existsSync(join(tmpDir, 'config.yaml'))).toBe(true);
       } finally {
         killProcessGroup(run.child, run.detached);
+        reapSmokeProxy(run.pidFile);
         run.child.stdout?.destroy();
         run.child.stderr?.destroy();
       }
     }, 30_000);
+
+    it.skipIf(process.platform === 'win32')(
+      'kills the smoke proxy when the CLI is interrupted',
+      async () => {
+        const port = await getRandomPort();
+        const run = spawnSetupCli(port, tmpDir);
+
+        try {
+          await waitForOutput(run, 'Starting proxy smoke test', 10_000);
+          await waitForPidFile(run.pidFile, 10_000);
+          process.kill(-run.child.pid!, 'SIGINT');
+
+          const exit = await waitForSetupExit(run.child, 10_000);
+          expect(
+            exit,
+            `setup did not exit after SIGINT. Output:\n${run.output()}`,
+          ).not.toBeNull();
+
+          // Re-raised signal: killed by SIGINT, or the shell's 128 + 2.
+          expect(exit!.signal === 'SIGINT' || exit!.code === 130).toBe(true);
+
+          // The proxy binds only after tsx compiles, so keep probing: an
+          // orphan shows up here, the re-raised signal never lets it.
+          await expectNoListener(port, 'after the CLI was interrupted', 3000);
+        } finally {
+          killProcessGroup(run.child, run.detached);
+          reapSmokeProxy(run.pidFile);
+          run.child.stdout?.destroy();
+          run.child.stderr?.destroy();
+        }
+      },
+      30_000,
+    );
   });
 
   describe('encryption', () => {
