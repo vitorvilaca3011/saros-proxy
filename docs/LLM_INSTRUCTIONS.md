@@ -190,7 +190,7 @@ saros-proxy secret status   # confirm which source wins; never prints the value
 saros-proxy serve           # foreground fallback: prompts once if no source exists
 ```
 
-The OS store needs no extra package on macOS (Keychain) or Windows (DPAPI). On Linux it is `secret-tool`, shipped by `libsecret-tools` (Debian/Ubuntu) or `libsecret` (Arch/Fedora), and it needs a running keyring daemon (`gnome-keyring` or `kwallet`). Without it `saros-proxy secret set` fails with `OS secret store unavailable`; `secret status` names the backend and whether it is populated, and `SAROS_PASSPHRASE` or the foreground TTY prompt remain the fallbacks. The interactive setup can also save the variable for you.
+The OS store needs no extra package on macOS (Keychain) or Windows (DPAPI). On Linux it is `secret-tool`, shipped by `libsecret-tools` (Debian/Ubuntu) or `libsecret` (Arch/Fedora), and it needs a reachable Secret Service: a running `gnome-keyring`, or KWallet with its Secret Service interface enabled. Without it `saros-proxy secret set` exits non-zero with `Could not store the passphrase: <reason>`, and `secret status` reports `OS secret store unavailable (keyring locked or error)` for the store. `status` also names the backend and whether it is populated, and `SAROS_PASSPHRASE` or the foreground TTY prompt remain the fallbacks. The interactive setup can also save the variable for you.
 
 Key management after setup (never hand-edit config.yaml):
 
