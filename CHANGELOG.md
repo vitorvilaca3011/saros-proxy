@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-14
+
+### Fixed
+
+- **`saros-proxy setup` no longer hangs after the smoke test, and leaves no proxy behind.**
+  The spawned proxy's `stdout`/`stderr` were never closed, so the CLI printed
+  "Smoke test passed" and then never returned — a scripted setup hit its timeout with
+  everything already written. On POSIX the process-tree kill also only reached the shell
+  created by `shell: true`, so the `tsx` runner and the proxy kept listening on the
+  configured port (on the default port, the next setup could talk to the previous proxy).
+  The proxy now runs in its own process group and is killed as a group, both pipes are
+  closed after the kill, and SIGINT/SIGTERM during the smoke test tear the group down
+  before the CLI exits 130/143.
+
 ## [1.6.1] - 2026-12-12
 
 ### Changed
@@ -983,7 +997,8 @@ First stable release. The public surface — the `/v1/*` and `/zen/go/v1/*` rout
 - Hop-by-hop header sanitization
 - Non-root Docker user
 
-[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.1...HEAD
+[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.2...HEAD
+[1.6.2]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.0...v1.5.1
