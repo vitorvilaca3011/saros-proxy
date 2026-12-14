@@ -15,10 +15,12 @@ import {
   mkdtempSync,
   rmSync,
 } from 'node:fs';
-import { join, sep } from 'node:path';
+import { dirname, join, resolve as pathResolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 
 import {
@@ -164,6 +166,117 @@ function getRandomPort(): Promise<number> {
     });
     server.on('error', reject);
   });
+}
+
+/** Kill the CLI and, on POSIX, the process group holding the proxy it spawned. */
+function killProcessGroup(child: ChildProcess, detached: boolean): void {
+  if (!child.pid) return;
+  if (!detached) {
+    spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // The group is already gone: the normal path once setup exited cleanly.
+    child.kill('SIGKILL');
+  }
+}
+
+/**
+ * Spawn the real setup CLI through the repo-local tsx, outside the npx cache.
+ *
+ * POSIX: a dedicated process group, mirroring `testProxy`, so a final group
+ * kill reaps the CLI and any proxy it left behind when an assertion failed.
+ */
+function spawnSetupCli(port: number, configDir: string): {
+  child: ChildProcess;
+  detached: boolean;
+  output: () => string;
+} {
+  const root = pathResolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const detached = process.platform !== 'win32';
+  const child = spawn(
+    process.execPath,
+    [
+      join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
+      join(root, 'src', 'cli', 'setup.ts'),
+      '--non-interactive',
+      '--no-encryption',
+      '--keys', 'main:sk-test-setup-exit-1234567890',
+      '--port', String(port),
+      '--no-opencode-config',
+      '--quiet',
+      '--config', configDir,
+    ],
+    { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], detached },
+  );
+
+  let output = '';
+  child.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  child.stderr?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  return { child, detached, output: () => output };
+}
+
+/**
+ * Wait for the CLI to exit.
+ *
+ * `null` means the deadline passed first, so the caller can tell "hung" apart
+ * from "exited non-zero" instead of waiting on vitest's timeout.
+ */
+function waitForSetupExit(child: ChildProcess, deadlineMs: number): Promise<number | null> {
+  return new Promise((resolveExit) => {
+    const deadline = setTimeout(() => resolveExit(null), deadlineMs);
+    child.once('exit', (exitCode) => {
+      clearTimeout(deadline);
+      resolveExit(exitCode);
+    });
+  });
+}
+
+/** Connect once: null when the port accepts, otherwise the socket error code. */
+function connectError(port: number): Promise<string | null> {
+  return new Promise((resolveError) => {
+    const socket = connect({ host: '127.0.0.1', port });
+    socket.setTimeout(1000);
+    socket.once('connect', () => {
+      socket.destroy();
+      resolveError(null);
+    });
+    socket.once('error', (err: NodeJS.ErrnoException) => {
+      socket.destroy();
+      resolveError(err.code ?? err.message);
+    });
+    socket.once('timeout', () => {
+      socket.destroy();
+      resolveError('ETIMEDOUT');
+    });
+  });
+}
+
+/**
+ * Require that nothing accepts TCP connections on the port.
+ *
+ * A listener left behind answers the next setup's health check and keeps
+ * serving clients, so "setup exited" alone does not prove the smoke test
+ * cleaned up. Recheck for a moment: on Windows taskkill finishes after the
+ * shell that testProxy waits on has already exited.
+ */
+async function expectNoListener(port: number, waitMs = 3000): Promise<void> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const error = await connectError(port);
+    if (error === 'ECONNREFUSED') return;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `something still accepts connections on 127.0.0.1:${port} after setup exited (${error ?? 'connected'})`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
 }
 
 /** Write a minimal valid config.yaml into the given directory. */
@@ -786,6 +899,30 @@ describe('Non-interactive Setup', () => {
       });
       expect(errors).toHaveLength(0);
     });
+  });
+
+  describe('process exit after the smoke test', () => {
+    it('exits with code 0 and leaves nothing listening', async () => {
+      const port = await getRandomPort();
+      const run = spawnSetupCli(port, tmpDir);
+
+      try {
+        // Real wall-clock deadline on purpose: the assertion is that the child
+        // process ends, which only the platform clock can establish.
+        const code = await waitForSetupExit(run.child, 15_000);
+        expect(
+          code,
+          `setup did not exit within 15s (code null = hung). Output:\n${run.output()}`,
+        ).toBe(0);
+
+        await expectNoListener(port);
+        expect(existsSync(join(tmpDir, 'config.yaml'))).toBe(true);
+      } finally {
+        killProcessGroup(run.child, run.detached);
+        run.child.stdout?.destroy();
+        run.child.stderr?.destroy();
+      }
+    }, 30_000);
   });
 
   describe('encryption', () => {

@@ -316,30 +316,81 @@ function killProcessTree(child: ChildProcess): void {
 
   if (process.platform === 'win32') {
     exec(`taskkill /T /F /PID ${child.pid}`, { windowsHide: true }, () => {});
-  } else {
+    return;
+  }
+
+  // POSIX: the child leads its own process group (see buildProxyCommand), so
+  // a negative pid signals the tsx runner and the proxy it launched together.
+  // A child without a group of its own falls back to a single-process kill.
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
     child.kill('SIGKILL');
   }
 }
 
+/**
+ * Release the child's stdio pipes.
+ *
+ * The tree is killed, but its pipes can still stay open (Windows taskkill is
+ * asynchronous, and a survivor may inherit them). Without EOF the read ends
+ * stay referenced and keep the event loop alive after the smoke test, so the
+ * CLI never exits.
+ */
+function closeChildStreams(child: ChildProcess): void {
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+}
+
+interface ProxyCommand {
+  command: string;
+  args: string[];
+  shell: boolean;
+  detached: boolean;
+}
+
+/**
+ * Build the command that starts the real proxy for the smoke test.
+ *
+ * POSIX runs node directly, without a shell: killing the shell alone used to
+ * leave tsx and the proxy listening on the configured port after setup
+ * returned. Detached puts the command in its own process group so
+ * `killProcessTree` can signal the whole tree.
+ *
+ * Windows keeps the shell: `taskkill /T /F` walks the tree rooted at it, and
+ * `shell: true` with separate args is deprecated (DEP0190).
+ */
+function buildProxyCommand(port: number, configPath: string | undefined): ProxyCommand {
+  const entryPoint = pathResolve(PACKAGE_ROOT, 'src', 'index.ts');
+
+  // Invoke the repo-local tsx directly: `npx tsx` with a cwd outside the
+  // package downloads tsx into the shared npx cache, and two concurrent
+  // callers race the extraction (TAR_ENTRY_ERROR -> proxy exits 1).
+  const tsxCli = pathResolve(PACKAGE_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  const hasLocalTsx = existsSync(tsxCli);
+
+  if (process.platform === 'win32') {
+    const runner = hasLocalTsx ? `"${process.execPath}" "${tsxCli}"` : 'npx tsx';
+    const configFlag = configPath ? ` --config "${configPath}"` : '';
+    const command = `${runner} "${entryPoint}" serve --port ${port}${configFlag}`;
+    return { command, args: [], shell: true, detached: false };
+  }
+
+  const serveArgs = ['serve', '--port', String(port), ...(configPath ? ['--config', configPath] : [])];
+  if (hasLocalTsx) {
+    return { command: process.execPath, args: [tsxCli, entryPoint, ...serveArgs], shell: false, detached: true };
+  }
+  return { command: 'npx tsx', args: [entryPoint, ...serveArgs], shell: true, detached: true };
+}
+
 export async function testProxy(port: number, timeoutMs = 20_000, cwd = PACKAGE_ROOT, encryptionKey?: string, configPath?: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    // Resolve the entry point relative to the package root
-    const entryPoint = pathResolve(PACKAGE_ROOT, 'src', 'index.ts');
-
-    // Use single-command form with shell:true to avoid DEP0190 deprecation
-    // (Node.js deprecates passing both shell:true and separate args)
-    // Invoke the repo-local tsx directly: `npx tsx` with a cwd outside the
-    // package downloads tsx into the shared npx cache, and two concurrent
-    // callers race the extraction (TAR_ENTRY_ERROR -> proxy exits 1).
-    const tsxCli = pathResolve(PACKAGE_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-    const runner = existsSync(tsxCli) ? `"${process.execPath}" "${tsxCli}"` : 'npx tsx';
-    const configFlag = configPath ? ` --config "${configPath}"` : '';
-    const cmd = `${runner} "${entryPoint}" serve --port ${port}${configFlag}`;
-    const child: ChildProcess = spawn(cmd, [], {
+    const { command, args, shell, detached } = buildProxyCommand(port, configPath);
+    const child: ChildProcess = spawn(command, args, {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
-      shell: true,
-      detached: false, // killProcessTree() handles cleanup on both platforms
+      shell,
+      detached,
       env: {
         ...process.env,
         LOG_LEVEL: 'silent',
@@ -360,6 +411,7 @@ export async function testProxy(port: number, timeoutMs = 20_000, cwd = PACKAGE_
     const timer = setTimeout(() => {
       timedOut = true;
       killProcessTree(child);
+      closeChildStreams(child);
       if (!resolved) {
         resolved = true;
         reject(new Error('Proxy did not start within the allotted time.'));
@@ -397,21 +449,24 @@ export async function testProxy(port: number, timeoutMs = 20_000, cwd = PACKAGE_
             ui.warn(`${data.disabledCount} key(s) disabled (check API key validity)`);
           }
 
-          // Kill the child and wait for it to exit before resolving
-          killProcessTree(child);
+          // Kill the child and wait for it to exit before resolving. The exit
+          // listener goes first, and the pipes are closed right after the
+          // kill: a survivor that inherited them would keep the event loop
+          // alive, so the promise must not depend on EOF to settle.
+          let exitFallback: NodeJS.Timeout | undefined;
+          const settle = (): void => {
+            if (resolved) return;
+            resolved = true;
+            resolve();
+          };
           child.once('exit', () => {
-            if (!resolved) {
-              resolved = true;
-              resolve();
-            }
+            clearTimeout(exitFallback);
+            settle();
           });
           // Fallback: if exit doesn't fire within 2s, resolve anyway
-          setTimeout(() => {
-            if (!resolved) {
-              resolved = true;
-              resolve();
-            }
-          }, 2000);
+          exitFallback = setTimeout(settle, 2000);
+          killProcessTree(child);
+          closeChildStreams(child);
         }
       } catch {
         // Server not ready yet — keep polling
@@ -425,6 +480,7 @@ export async function testProxy(port: number, timeoutMs = 20_000, cwd = PACKAGE_
         resolved = true;
         reject(new Error(`Failed to start proxy process: ${err.message}`));
       }
+      closeChildStreams(child);
     });
 
     child.on('exit', (code, signal) => {
@@ -446,6 +502,7 @@ export async function testProxy(port: number, timeoutMs = 20_000, cwd = PACKAGE_
         }
         reject(new Error(hint));
       }
+      closeChildStreams(child);
     });
   });
 }
