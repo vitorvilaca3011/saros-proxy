@@ -173,8 +173,10 @@ saros-proxy setup --non-interactive \
   --encryption-key-file /tmp/encryption-key.txt \
   --no-smoke-test
 
-# 4. Persist the passphrase for future sessions (User scope)
-[Environment]::SetEnvironmentVariable('SAROS_PASSPHRASE', (Get-Content /tmp/encryption-key.txt), 'User')
+# 4. Give the passphrase a home — pick one:
+#    OS store (preferred): saros-proxy secret set    # paste the file content, never an argument
+#    environment: export SAROS_PASSPHRASE=...        # POSIX, add it to the shell profile
+#                 [Environment]::SetEnvironmentVariable('SAROS_PASSPHRASE', (Get-Content /tmp/encryption-key.txt), 'User')
 ```
 
 **Important:** Never use `--encryption-key` on the command line — it appears in `ps` output and shell history. Always use `--encryption-key-file`.
@@ -187,6 +189,8 @@ saros-proxy secret set      # store the passphrase in the OS store (Keychain/DPA
 saros-proxy secret status   # confirm which source wins; never prints the value
 saros-proxy serve           # foreground fallback: prompts once if no source exists
 ```
+
+The OS store needs no extra package on macOS (Keychain) or Windows (DPAPI). On Linux it is `secret-tool`, shipped by `libsecret-tools` (Debian/Ubuntu) or `libsecret` (Arch/Fedora), and it needs a reachable Secret Service: a running `gnome-keyring`, or KWallet with its Secret Service interface enabled. Without it `saros-proxy secret set` exits non-zero with `Could not store the passphrase: <reason>`, and `secret status` reports `OS secret store unavailable (keyring locked or error)` for the store. `status` also names the backend and whether it is populated, and `SAROS_PASSPHRASE` or the foreground TTY prompt remain the fallbacks. The interactive setup can also save the variable for you.
 
 Key management after setup (never hand-edit config.yaml):
 
