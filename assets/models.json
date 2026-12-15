@@ -120,6 +120,34 @@
     "structured_output": true,
     "tool_call": true
   },
+  "crux-alpha:free": {
+    "id": "crux-alpha:free",
+    "limit": {
+      "context": 1048576,
+      "output": 65536
+    },
+    "modalities": {
+      "input": [
+        "text"
+      ],
+      "output": [
+        "text"
+      ]
+    },
+    "name": "Crux Alpha",
+    "reasoning": true,
+    "reasoning_options": [
+      {
+        "type": "effort",
+        "values": [
+          "low",
+          "medium",
+          "high"
+        ]
+      }
+    ],
+    "tool_call": true
+  },
   "deepseek-v4-flash": {
     "cost": {
       "cache_read": 0.003,
@@ -288,7 +316,7 @@
         "text"
       ]
     },
-    "name": "DeepSeek V4.1 Flash 1017",
+    "name": "DeepSeek V4.1 Flash 1214",
     "reasoning": true,
     "reasoning_options": [
       {
@@ -1849,6 +1877,34 @@
     ],
     "tool_call": true
   },
+  "gpt-6.3-astra": {
+    "id": "gpt-6.3-astra",
+    "limit": {
+      "context": 1050000,
+      "output": 65536
+    },
+    "modalities": {
+      "input": [
+        "text"
+      ],
+      "output": [
+        "text"
+      ]
+    },
+    "name": "GPT-6.3 Astra",
+    "reasoning": true,
+    "reasoning_options": [
+      {
+        "type": "effort",
+        "values": [
+          "low",
+          "medium",
+          "high"
+        ]
+      }
+    ],
+    "tool_call": true
+  },
   "grok-4.5": {
     "cost": {
       "cache_read": 0.5,
@@ -2028,6 +2084,9 @@
       "output": 2.501
     },
     "id": "hy4",
+    "interleaved": {
+      "field": "reasoning_content"
+    },
     "limit": {
       "context": 1048576,
       "input": 983040,
@@ -2053,6 +2112,7 @@
         ]
       }
     ],
+    "structured_output": true,
     "tool_call": true
   },
   "hy4-flash": {
@@ -2132,6 +2192,9 @@
       "output": 0
     },
     "id": "iceman-contributor-free",
+    "interleaved": {
+      "field": "reasoning_details"
+    },
     "limit": {
       "context": 262144,
       "output": 131072
@@ -2852,7 +2915,8 @@
     "modalities": {
       "input": [
         "text",
-        "image"
+        "image",
+        "video"
       ],
       "output": [
         "text"
@@ -2933,6 +2997,86 @@
         ]
       }
     ],
+    "tool_call": true
+  },
+  "muse-ember-1.1": {
+    "cost": {
+      "cache_read": 0.002,
+      "input": 0.07,
+      "output": 0.35
+    },
+    "id": "muse-ember-1.1",
+    "limit": {
+      "context": 1048576,
+      "output": 524288
+    },
+    "modalities": {
+      "input": [
+        "text",
+        "image",
+        "video",
+        "pdf",
+        "audio"
+      ],
+      "output": [
+        "text"
+      ]
+    },
+    "name": "Muse Ember 1.1",
+    "reasoning": true,
+    "reasoning_options": [
+      {
+        "type": "effort",
+        "values": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      }
+    ],
+    "structured_output": true,
+    "tool_call": true
+  },
+  "muse-ember-1.1-free": {
+    "cost": {
+      "cache_read": 0,
+      "input": 0,
+      "output": 0
+    },
+    "id": "muse-ember-1.1-free",
+    "limit": {
+      "context": 1048576,
+      "output": 270000
+    },
+    "modalities": {
+      "input": [
+        "text",
+        "image",
+        "video",
+        "pdf"
+      ],
+      "output": [
+        "text"
+      ]
+    },
+    "name": "Muse Ember 1.1 Free",
+    "reasoning": true,
+    "reasoning_options": [
+      {
+        "type": "effort",
+        "values": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      }
+    ],
+    "structured_output": true,
     "tool_call": true
   },
   "muse-spark-1.1": {
@@ -3841,7 +3985,19 @@
     },
     "name": "Step 5",
     "reasoning": true,
-    "reasoning_options": [],
+    "reasoning_options": [
+      {
+        "type": "effort",
+        "values": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      }
+    ],
+    "structured_output": true,
     "tool_call": true
   },
   "subq-savant-1.4": {
@@ -3908,6 +4064,34 @@
     "structured_output": true,
     "tool_call": true
   },
+  "subq-savant-1.4:free": {
+    "id": "subq-savant-1.4:free",
+    "limit": {
+      "context": 4194304,
+      "output": 65536
+    },
+    "modalities": {
+      "input": [
+        "text"
+      ],
+      "output": [
+        "text"
+      ]
+    },
+    "name": "SubQ Savant 1.4",
+    "reasoning": true,
+    "reasoning_options": [
+      {
+        "type": "effort",
+        "values": [
+          "low",
+          "medium",
+          "high"
+        ]
+      }
+    ],
+    "tool_call": true
+  },
   "text-embedding-3-small": {
     "id": "text-embedding-3-small",
     "limit": {
@@ -3923,34 +4107,6 @@
       ]
     },
     "name": "text-embedding-3-small",
-    "reasoning": true,
-    "reasoning_options": [
-      {
-        "type": "effort",
-        "values": [
-          "low",
-          "medium",
-          "high"
-        ]
-      }
-    ],
-    "tool_call": true
-  },
-  "tinsel-alpha:free": {
-    "id": "tinsel-alpha:free",
-    "limit": {
-      "context": 1048576,
-      "output": 65536
-    },
-    "modalities": {
-      "input": [
-        "text"
-      ],
-      "output": [
-        "text"
-      ]
-    },
-    "name": "Tinsel Alpha",
     "reasoning": true,
     "reasoning_options": [
       {
