@@ -238,6 +238,6 @@ export function warnModelsMetadataUnavailable(sources: Iterable<string>): void {
   if (unique.length === 0) return;
   logger.warn(
     { evt: MODELS_METADATA_UNAVAILABLE_EVENT },
-    `Model metadata unavailable (${unique.join(', ')}); model names and rotation counts may be stale (bundled catalog fallback)`,
+    `Model metadata unavailable (${unique.join(', ')}); model names and rotation counts may be stale`,
   );
 }

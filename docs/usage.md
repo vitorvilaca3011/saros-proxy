@@ -165,7 +165,7 @@ saros-proxy probe-models [model-id]
 # Show per-key quota usage, token totals and most-used models
 saros-proxy usage
 ```
-`sync-models` fetches the live model list from upstream and writes it to each enabled harness, with metadata from models.dev. When that metadata or a provider catalog cannot be fetched, it logs a `models.metadata-unavailable` warning and continues with the bundled fallback; names whose serving-key count is unknown are written without the `(n)` suffix.
+`sync-models` fetches the live model list from upstream and writes it to each enabled harness, with metadata from models.dev. When the models.dev metadata cannot be fetched, it logs a `models.metadata-unavailable` warning and continues with the bundled catalog; when a provider catalog cannot be fetched, it logs the same warning and skips that provider's entries. Names whose serving-key count is unknown are written without the `(n)` suffix.
 It only touches `providers["saros-proxy"].models` in the target configs. `configharness <h>` creates the config file, its directories and the `saros-proxy` provider when they are missing; `sync-models` can also create them for pi/omp/dsh, while OpenCode needs an existing config. Neither command writes only `models` into a provider that exists but has no endpoint: exit 1 names the harness and config path.
 `saros-proxy start` runs the same sync on boot and logs one line per harness (`omp synced to …`, `omp: <error>`), so a daemon started that way only needs `configharness`.
 The autostart unit is the exception: it runs `saros-proxy serve` (Linux) or a hidden `start` (Windows), so it does not run the harness sync at boot — after changing the selection there, run `saros-proxy sync-models` (or `saros-proxy restart`) once.

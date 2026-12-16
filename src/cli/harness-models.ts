@@ -306,8 +306,8 @@ async function appendProviderCatalogModels(
   //  - reportedPairs reports the same id pair once per build even when the
   //    upstream list and a provider catalog expose it twice (opencode-go
   //    mirrors the upstream /models endpoint). When two providers serve the
-  //    same pair, the owner in the log is whichever reported first — under
-  //    Promise.all that can vary between runs.
+  //    same pair, the owner in the log is the first provider processed
+  //    (allProviders order): every catalog fetch is awaited before processing.
   // Both keys join with NUL. Ids come from URL path segments, so NUL is not
   // reachable and the join is collision-free; JSON.stringify is unnecessary.
   const reportedPairs = new Set<string>();
@@ -337,54 +337,62 @@ async function appendProviderCatalogModels(
   };
   for (const id of existingIds) indexBareName(byBareName, id, 'upstream');
 
-  await Promise.all(
+  // Fetch every provider catalog and models.dev slice before processing any
+  // entries. Counting a model's serving keys reads the other providers'
+  // affinity caches, so processing one catalog while another fetch is still
+  // in flight would see 'maybe' and drop the count on a healthy pool.
+  const fetched = await Promise.all(
     providers.map(async (provider) => {
-      const catalog = await provider.fetchCatalog();
-      if (!catalog) {
-        unavailable.add(`${provider.id} catalog`);
-        return;
-      }
-      // models.dev slice for this provider, consulted per entry. Shared TTL
-      // cache: when buildMinimalStub already fetched opencode-go this is free.
-      const slice = await fetchModelsDevProvider(provider.id);
-      if (slice === null) unavailable.add('models.dev');
-      const devModels = slice ?? {};
-      // Raw ids already seen in THIS catalog, by bare name. A repeat means the
-      // catalog itself is ambiguous — the cross-provider map below would
-      // otherwise alias the second id onto the first without a trace.
-      const catalogBareIds = new Map<string, string>();
-      for (const entry of catalog) {
-        const rawId = typeof entry.id === 'string' ? entry.id : '';
-        if (!rawId) continue;
-        indexBareName(catalogBareIds, rawId, provider.id);
-        const bare = bareModelName(rawId);
-        const existingId = byBareName.get(bare);
-        if (existingId) {
-          // Same model served by both providers → alias it onto the existing
-          // entry so either id routes to the full serving key pool.
-          const entryRec = map[existingId] as Record<string, unknown>;
-          const aliases = Array.isArray(entryRec?.aliases)
-            ? (entryRec.aliases as string[])
-            : [];
-          if (!aliases.includes(rawId)) aliases.push(rawId);
-          entryRec.aliases = aliases;
-          continue;
-        }
-        if (provider.modelAffinity(rawId) !== 'yes') continue; // not uniquely claimable
-        const suffixedId = `${rawId}${PROVIDER_MODEL_SUFFIX}${provider.id}`;
-        if (existingIds.has(suffixedId)) continue;
-        existingIds.add(suffixedId);
-        byBareName.set(bare, suffixedId);
-        map[suffixedId] = providerCatalogToCanonical(
-          suffixedId,
-          rawId,
-          entry,
-          countServingKeys(config, bare, provider.id, unavailable),
-          devModels,
-        );
-      }
+      const [catalog, slice] = await Promise.all([
+        provider.fetchCatalog(),
+        fetchModelsDevProvider(provider.id),
+      ]);
+      return { provider, catalog, slice };
     }),
   );
+
+  for (const { provider, catalog, slice } of fetched) {
+    if (slice === null) unavailable.add('models.dev');
+    if (!catalog) {
+      unavailable.add(`${provider.id} catalog`);
+      continue;
+    }
+    const devModels = slice ?? {};
+    // Raw ids already seen in THIS catalog, by bare name. A repeat means the
+    // catalog itself is ambiguous — the cross-provider map below would
+    // otherwise alias the second id onto the first without a trace.
+    const catalogBareIds = new Map<string, string>();
+    for (const entry of catalog) {
+      const rawId = typeof entry.id === 'string' ? entry.id : '';
+      if (!rawId) continue;
+      indexBareName(catalogBareIds, rawId, provider.id);
+      const bare = bareModelName(rawId);
+      const existingId = byBareName.get(bare);
+      if (existingId) {
+        // Same model served by both providers → alias it onto the existing
+        // entry so either id routes to the full serving key pool.
+        const entryRec = map[existingId] as Record<string, unknown>;
+        const aliases = Array.isArray(entryRec?.aliases)
+          ? (entryRec.aliases as string[])
+          : [];
+        if (!aliases.includes(rawId)) aliases.push(rawId);
+        entryRec.aliases = aliases;
+        continue;
+      }
+      if (provider.modelAffinity(rawId) !== 'yes') continue; // not uniquely claimable
+      const suffixedId = `${rawId}${PROVIDER_MODEL_SUFFIX}${provider.id}`;
+      if (existingIds.has(suffixedId)) continue;
+      existingIds.add(suffixedId);
+      byBareName.set(bare, suffixedId);
+      map[suffixedId] = providerCatalogToCanonical(
+        suffixedId,
+        rawId,
+        entry,
+        countServingKeys(config, bare, provider.id, unavailable),
+        devModels,
+      );
+    }
+  }
 }
 
 /**

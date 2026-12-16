@@ -1778,6 +1778,51 @@ describe('buildCanonicalModels — provider catalogs', () => {
     expect(result['glm-5']).toBeDefined(); // upstream list unaffected
   });
 
+  it('waits for every provider catalog before counting keys on a mixed pool', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    mockedFetchUpstreamIds.mockResolvedValue(['glm-5']);
+    mockedBuildMinimalStub.mockImplementation((id: string) => ({ id, name: id }));
+
+    let opencodeCatalogLoaded = false;
+    let resolveOpencodeCatalog!: (catalog: Array<Record<string, unknown>>) => void;
+    const opencodeCatalog = new Promise<Array<Record<string, unknown>>>((resolve) => {
+      resolveOpencodeCatalog = resolve;
+    });
+    vi.spyOn(opencodeGoProvider, 'fetchCatalog').mockReturnValue(opencodeCatalog);
+    vi.spyOn(opencodeGoProvider, 'modelAffinityByName').mockImplementation(() =>
+      opencodeCatalogLoaded ? 'yes' : 'maybe',
+    );
+    vi.spyOn(commandcodeProvider, 'fetchCatalog').mockResolvedValue([
+      { id: 'vendor/cc-only', name: 'CC Only' },
+    ]);
+    vi.spyOn(commandcodeProvider, 'modelAffinity').mockReturnValue('yes');
+    vi.spyOn(commandcodeProvider, 'modelAffinityByName').mockReturnValue('no');
+
+    const config = {
+      port: 3000,
+      keys: [
+        { label: 'oc', key: 'sk-oc-key-abcdefghijklmnop', provider: 'opencode-go' },
+        { label: 'cc', key: 'user_cc-key-abcdefghijklmnop', provider: 'commandcode' },
+      ],
+    } as unknown as ProxyConfig;
+
+    const pending = buildCanonicalModels(config);
+    // Let commandcode's catalog and entries run while opencode-go is pending:
+    // the old per-provider Promise.all counted commandcode entries here and
+    // saw opencode-go as 'maybe'. Microtask yields only; no wall-clock wait.
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    opencodeCatalogLoaded = true;
+    resolveOpencodeCatalog([]);
+    const result = await pending;
+
+    const entry = result['vendor/cc-only@commandcode'] as Record<string, unknown>;
+    expect(entry.name).toBe('CC Only (2)');
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.objectContaining({ evt: 'models.metadata-unavailable' }),
+      expect.stringContaining('opencode-go catalog'),
+    );
+  });
+
   it('warns and omits the rotation count when metadata and a provider catalog fail', async () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     mockedFetchUpstreamIds.mockResolvedValue(['deepseek-v4.1-flash']);
