@@ -20,6 +20,7 @@ import {
   fetchModelsDevProvider,
   pickModelsDevFields,
   resetModelsDevCache,
+  warnModelsMetadataUnavailable,
 } from './models-dev.js';
 import { loadModelsCatalog } from './models-catalog.js';
 import { getModelsList } from './models-fetcher.js';
@@ -429,7 +430,9 @@ export async function syncOpencodeModelsWithUpstream(
   }
 
   // Best-effort fetch of models.dev metadata (never throws, null → undefined)
-  const devMetadata = (await fetchModelsDevMetadata()) ?? undefined;
+  const metadata = await fetchModelsDevMetadata();
+  if (metadata === null) warnModelsMetadataUnavailable(['models.dev']);
+  const devMetadata = metadata ?? undefined;
 
   const upstreamIds = await fetchUpstreamModelIds(config);
   if (upstreamIds.length === 0) {
