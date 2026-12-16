@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`sync-models` no longer hides a metadata fallback or a misleading rotation count.**
+  When the models.dev document or a provider catalog cannot be fetched, the sync logs
+  `models.metadata-unavailable` warning that model names and rotation counts may be stale
+  from the bundled fallback, then keeps going. A model whose serving-key count includes a
+  provider that answered `maybe` (catalog not loaded) is written without the `(n)` suffix
+  instead of a definitive count that undercounts the pool; providers answering `no` are
+  still excluded.
+
 ## [1.6.2] - 2026-12-14
 
 ### Fixed

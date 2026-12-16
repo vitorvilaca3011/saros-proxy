@@ -109,6 +109,7 @@ Behavior:
 The bare `saros-proxy` overview reports the real state of each enabled harness by reading its file: `configured`, `enabled, not configured` (file present, provider missing/incomplete), or `missing config`.
 
 The model list written to each harness comes from the live provider catalogs (opencode-go) enriched with models.dev metadata, merged with any CommandCode-only models — falling back to the bundled `assets/models.json` when offline — so every harness stays current alongside OpenCode.
+When models.dev metadata or a provider catalog cannot be fetched, `sync-models` logs a `models.metadata-unavailable` warning saying names and rotation counts may be stale with the bundled fallback, and continues. A rotation count is only annotated when every serving provider answered definitively; a provider that answered `maybe` (catalog not loaded) leaves the name without `(n)` instead of writing a misleading count.
 
 > **Why a static model list?** The harnesses use a static `models` list on purpose. `pi` has no `/v1/models` discovery for custom providers, and `oh-my-pi`'s discovery cannot recover reasoning/context/output metadata for provider model IDs. `dsh` replaces only `providers["saros-proxy"].models` in its patch layer (`cordis.patch.yml`), which dsh rewrites at every boot — a static, explicitly-managed list is the only reliable source. Dynamic discovery would silently break thinking-level (`:max`/`:high`) role configs.
 

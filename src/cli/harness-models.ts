@@ -16,6 +16,7 @@ import {
   fetchModelsDevProvider,
   findProviderModel,
   pickModelsDevFields,
+  warnModelsMetadataUnavailable,
 } from '../models-dev.js';
 import type { ModelsDevModelMap } from '../models-dev.js';
 import { loadModelsCatalog } from '../models-catalog.js';
@@ -134,9 +135,11 @@ export function bareModelName(modelId: string): string {
  * Annotate a display name with how many keys can serve the model,
  * e.g. "DeepSeek V4 Flash (3)". Communicates rotation width: '(3)' rotates
  * across 3 accounts (possibly cross-provider), '(1)' is a single key.
+ * A null count means a provider's affinity is unknown: omit the suffix rather
+ * than printing a misleading count.
  */
-export function annotateName(name: string, keyCount: number): string {
-  if (keyCount <= 0) return name;
+export function annotateName(name: string, keyCount: number | null): string {
+  if (keyCount === null || keyCount <= 0) return name;
   return `${name} (${keyCount})`;
 }
 
@@ -145,23 +148,36 @@ export function annotateName(name: string, keyCount: number): string {
  *
  * The owning provider (whose catalog the entry came from) always serves it.
  * Every OTHER provider must claim the model definitively ('yes' via
- * bare-name/affinity check) — a structural 'maybe' does not count, or
- * blanket-maybe providers (opencode-go) would overcount models they don't
- * actually have (e.g. claude-*).
+ * bare-name/affinity check). A 'maybe' makes the count unknown (null) rather
+ * than silently undercounting it: blanket-maybe/open-catalog providers would
+ * overcount models they don't actually have (e.g. claude-*) if counted, and a
+ * definitive '(1)' on a two-key pool is misleading. 'no' still excludes the
+ * key from the count.
  */
 function countServingKeys(
   config: ProxyConfig,
   bareName: string,
   owner: ProviderId,
-): number {
-  return (config.keys ?? []).filter((k) => {
+  unavailable?: Set<string>,
+): number | null {
+  let count = 0;
+  for (const k of config.keys ?? []) {
     const provider = getProvider(inferProvider(k));
-    if (!provider) return false;
-    if (provider.id === owner) return true;
-    const byName = provider.modelAffinityByName?.(bareName);
-    if (byName) return byName === 'yes';
-    return provider.modelAffinity(bareName) === 'yes';
-  }).length;
+    if (!provider) continue;
+    if (provider.id === owner) {
+      count++;
+      continue;
+    }
+    const verdict = provider.modelAffinityByName
+      ? provider.modelAffinityByName(bareName)
+      : provider.modelAffinity(bareName);
+    if (verdict === 'maybe') {
+      unavailable?.add(`${provider.id} catalog`);
+      return null;
+    }
+    if (verdict === 'yes') count++;
+  }
+  return count;
 }
 
 /**
@@ -204,7 +220,7 @@ function providerCatalogToCanonical(
   modelId: string,
   nativeId: string,
   entry: Record<string, unknown>,
-  keyCount: number,
+  keyCount: number | null,
   devModels: ModelsDevModelMap,
 ): Record<string, unknown> {
   const devEntry = findProviderModel(devModels, nativeId);
@@ -271,6 +287,7 @@ async function appendProviderCatalogModels(
   map: Record<string, unknown>,
   existingIds: Set<string>,
   config: ProxyConfig,
+  unavailable: Set<string>,
 ): Promise<void> {
   const configured = new Set<ProviderId>((config.keys ?? []).map((k) => inferProvider(k)));
   const providers = allProviders().filter(
@@ -323,10 +340,15 @@ async function appendProviderCatalogModels(
   await Promise.all(
     providers.map(async (provider) => {
       const catalog = await provider.fetchCatalog();
-      if (!catalog) return;
+      if (!catalog) {
+        unavailable.add(`${provider.id} catalog`);
+        return;
+      }
       // models.dev slice for this provider, consulted per entry. Shared TTL
       // cache: when buildMinimalStub already fetched opencode-go this is free.
-      const devModels = (await fetchModelsDevProvider(provider.id)) ?? {};
+      const slice = await fetchModelsDevProvider(provider.id);
+      if (slice === null) unavailable.add('models.dev');
+      const devModels = slice ?? {};
       // Raw ids already seen in THIS catalog, by bare name. A repeat means the
       // catalog itself is ambiguous — the cross-provider map below would
       // otherwise alias the second id onto the first without a trace.
@@ -357,7 +379,7 @@ async function appendProviderCatalogModels(
           suffixedId,
           rawId,
           entry,
-          countServingKeys(config, bare, provider.id),
+          countServingKeys(config, bare, provider.id, unavailable),
           devModels,
         );
       }
@@ -390,7 +412,9 @@ export async function buildCanonicalModels(
     ids = null;
   }
 
+  const unavailable = new Set<string>();
   const meta = await fetchModelsDevMetadata();
+  if (meta === null) unavailable.add('models.dev');
 
   if (ids && ids.length > 0) {
     const map: Record<string, unknown> = {};
@@ -399,7 +423,7 @@ export async function buildCanonicalModels(
       map[id] = buildMinimalStub(id, meta ?? undefined);
       seen.add(id);
     }
-    await appendProviderCatalogModels(map, seen, config);
+    await appendProviderCatalogModels(map, seen, config, unavailable);
     // Rotation-width annotation on the primary (opencode-go) entries:
     // "DeepSeek V4 Flash (3)" = 3 keys can serve this model.
     for (const [id, entry] of Object.entries(map)) {
@@ -409,13 +433,15 @@ export async function buildCanonicalModels(
         if (typeof rec.name === 'string') {
           rec.name = annotateName(
             rec.name,
-            countServingKeys(config, bareModelName(id), 'opencode-go'),
+            countServingKeys(config, bareModelName(id), 'opencode-go', unavailable),
           );
         }
       }
     }
+    warnModelsMetadataUnavailable(unavailable);
     return map;
   }
 
+  warnModelsMetadataUnavailable(unavailable);
   return loadModelsFromJson();
 }

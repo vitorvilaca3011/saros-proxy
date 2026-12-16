@@ -46,6 +46,7 @@ record: icon, message, and only the public request fields as a gray tail.
 | `request.no_keys` | warn | no key could be selected | requestId, attempt, kind, modelId, retryAfterMs, unavailable[{label,reason,status}] |
 | `request.retries_exhausted` | error | every attempt failed | requestId, kind, err |
 | `request.complete` | info | **once per proxied request** (not `/health`, `/v1/models`, `/debug/recent`, the local 400/413 rejections or a middleware 429) | requestId, at, method, path, model, provider, keyLabel, status, durationMs, stream, attempt |
+| `models.metadata-unavailable` | warn | `sync-models` / boot harness sync fell back because models.dev metadata or a provider catalog could not be fetched | — (message names the unavailable source and warns names/rotation counts may be stale) |
 
 `request.complete` is the access log: success, upstream client error (4xx from the
 provider), 503 (no usable key) and 502 (retries exhausted) are mutually exclusive paths, so
