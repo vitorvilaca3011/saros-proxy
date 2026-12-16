@@ -12,6 +12,7 @@ import {
   writeFileSync,
   readFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   rmSync,
 } from 'node:fs';
@@ -32,6 +33,7 @@ import {
 import {
   generateYaml,
   backupExistingConfig,
+  resolveProxyEntryCommand,
   testProxy,
   setup,
   parseSetupArgs,
@@ -671,6 +673,91 @@ describe('CLI Setup Wizard', () => {
   // -----------------------------------------------------------------------
   // 4. Smoke Test (real proxy startup)
   // -----------------------------------------------------------------------
+
+  describe('Proxy entry command', () => {
+    let tmpDir: string;
+
+    beforeEach(() => {
+      tmpDir = createTempDir();
+    });
+
+    afterEach(async () => {
+      await removeTempDir(tmpDir);
+    });
+
+    function writeFileAt(relativePath: string): string {
+      const fullPath = join(tmpDir, relativePath);
+      mkdirSync(dirname(fullPath), { recursive: true });
+      writeFileSync(fullPath, '', 'utf-8');
+      return fullPath;
+    }
+
+    it('runs src/index.ts through tsx in a checkout layout', () => {
+      const srcEntry = writeFileAt(join('src', 'index.ts'));
+      const tsxCli = writeFileAt(join('node_modules', 'tsx', 'dist', 'cli.mjs'));
+      const configPath = join(tmpDir, 'config.yaml');
+
+      const result = resolveProxyEntryCommand(tmpDir, 4321, configPath);
+
+      expect(existsSync(srcEntry)).toBe(true);
+      if (process.platform === 'win32') {
+        expect(result.command).toBe(
+          `"${process.execPath}" "${tsxCli}" "${srcEntry}" serve --port 4321 --config "${configPath}"`,
+        );
+        expect(result.args).toEqual([]);
+        expect(result.shell).toBe(true);
+        expect(result.detached).toBe(false);
+      } else {
+        expect(result.command).toBe(process.execPath);
+        expect(result.args).toEqual([
+          tsxCli, srcEntry, 'serve', '--port', '4321', '--config', configPath,
+        ]);
+        expect(result.shell).toBe(false);
+        expect(result.detached).toBe(true);
+      }
+    });
+
+    it('prefers src/index.ts when both layouts exist', () => {
+      const srcEntry = writeFileAt(join('src', 'index.ts'));
+      const distEntry = writeFileAt(join('dist', 'index.js'));
+
+      const result = resolveProxyEntryCommand(tmpDir, 4321, undefined);
+      const rendered = `${result.command} ${result.args.join(' ')}`;
+
+      expect(rendered).toContain(srcEntry);
+      expect(rendered).not.toContain(distEntry);
+    });
+
+    it('runs dist/index.js directly with node in a package layout', () => {
+      const distEntry = writeFileAt(join('dist', 'index.js'));
+      const configPath = join(tmpDir, 'config.yaml');
+
+      const result = resolveProxyEntryCommand(tmpDir, 4321, configPath);
+
+      expect(existsSync(distEntry)).toBe(true);
+      expect(result.command).toBe(process.execPath);
+      expect(result.args).toEqual([
+        distEntry, 'serve', '--port', '4321', '--config', configPath,
+      ]);
+      expect(result.shell).toBe(false);
+      expect(result.detached).toBe(process.platform !== 'win32');
+      expect(result.args.join(' ')).not.toContain('tsx');
+    });
+
+    it('omits --config when no config path is given', () => {
+      const distEntry = writeFileAt(join('dist', 'index.js'));
+
+      const result = resolveProxyEntryCommand(tmpDir, 4321, undefined);
+
+      expect(result.args).toEqual([distEntry, 'serve', '--port', '4321']);
+    });
+
+    it('throws a clear error when neither entry exists', () => {
+      expect(() => resolveProxyEntryCommand(tmpDir, 4321, undefined)).toThrow(
+        /entry point not found.*src\/index\.ts or dist\/index\.js/i,
+      );
+    });
+  });
 
   describe('Smoke Test', () => {
     let tmpDir: string;

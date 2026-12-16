@@ -319,9 +319,10 @@ function killProcessTree(child: ChildProcess): void {
     return;
   }
 
-  // POSIX: the child leads its own process group (see buildProxyCommand), so
-  // a negative pid signals the tsx runner and the proxy it launched together.
-  // A child without a group of its own falls back to a single-process kill.
+  // POSIX: the child leads its own process group (see
+  // resolveProxyEntryCommand), so a negative pid signals the tsx runner and
+  // the proxy it launched together. A child without a group of its own falls
+  // back to a single-process kill.
   try {
     process.kill(-child.pid, 'SIGKILL');
   } catch {
@@ -397,7 +398,7 @@ function recordSmokePid(child: ChildProcess): void {
   }
 }
 
-interface ProxyCommand {
+export interface ProxyCommand {
   command: string;
   args: string[];
   shell: boolean;
@@ -405,7 +406,40 @@ interface ProxyCommand {
 }
 
 /**
- * Build the command that starts the real proxy for the smoke test.
+ * Resolve the command that starts the real proxy for the smoke test.
+ *
+ * A checkout has src/index.ts and runs it through tsx; a published package
+ * ships only dist/ and runs dist/index.js directly with node. The paths are
+ * resolved under `root` so tests can exercise both layouts in temp dirs.
+ */
+export function resolveProxyEntryCommand(
+  root: string,
+  port: number,
+  configPath: string | undefined,
+): ProxyCommand {
+  const serveArgs = ['serve', '--port', String(port), ...(configPath ? ['--config', configPath] : [])];
+  const srcEntry = pathResolve(root, 'src', 'index.ts');
+  if (existsSync(srcEntry)) {
+    return resolveTsxProxyCommand(root, srcEntry, port, serveArgs, configPath);
+  }
+
+  const distEntry = pathResolve(root, 'dist', 'index.js');
+  if (existsSync(distEntry)) {
+    return {
+      command: process.execPath,
+      args: [distEntry, ...serveArgs],
+      shell: false,
+      detached: process.platform !== 'win32',
+    };
+  }
+
+  throw new Error(
+    `Proxy entry point not found under ${root}: expected src/index.ts or dist/index.js.`,
+  );
+}
+
+/**
+ * Build the tsx command for a checkout.
  *
  * POSIX runs node directly, without a shell: killing the shell alone used to
  * leave tsx and the proxy listening on the configured port after setup
@@ -414,14 +448,19 @@ interface ProxyCommand {
  *
  * Windows keeps the shell: `taskkill /T /F` walks the tree rooted at it, and
  * `shell: true` with separate args is deprecated (DEP0190).
+ *
+ * Invoke the repo-local tsx directly: `npx tsx` with a cwd outside the
+ * package downloads tsx into the shared npx cache, and two concurrent
+ * callers race the extraction (TAR_ENTRY_ERROR -> proxy exits 1).
  */
-function buildProxyCommand(port: number, configPath: string | undefined): ProxyCommand {
-  const entryPoint = pathResolve(PACKAGE_ROOT, 'src', 'index.ts');
-
-  // Invoke the repo-local tsx directly: `npx tsx` with a cwd outside the
-  // package downloads tsx into the shared npx cache, and two concurrent
-  // callers race the extraction (TAR_ENTRY_ERROR -> proxy exits 1).
-  const tsxCli = pathResolve(PACKAGE_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+function resolveTsxProxyCommand(
+  root: string,
+  entryPoint: string,
+  port: number,
+  serveArgs: string[],
+  configPath: string | undefined,
+): ProxyCommand {
+  const tsxCli = pathResolve(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
   const hasLocalTsx = existsSync(tsxCli);
 
   if (process.platform === 'win32') {
@@ -431,7 +470,6 @@ function buildProxyCommand(port: number, configPath: string | undefined): ProxyC
     return { command, args: [], shell: true, detached: false };
   }
 
-  const serveArgs = ['serve', '--port', String(port), ...(configPath ? ['--config', configPath] : [])];
   if (hasLocalTsx) {
     return { command: process.execPath, args: [tsxCli, entryPoint, ...serveArgs], shell: false, detached: true };
   }
@@ -450,13 +488,13 @@ function buildProxyCommand(port: number, configPath: string | undefined): ProxyC
 }
 
 export async function testProxy(port: number, timeoutMs = 20_000, cwd = PACKAGE_ROOT, encryptionKey?: string, configPath?: string): Promise<void> {
+  const { command, args, shell, detached } = resolveProxyEntryCommand(PACKAGE_ROOT, port, configPath);
   return new Promise((resolve, reject) => {
     // Handlers go in before the child exists: a Ctrl+C landing while spawn()
     // runs still has to reap the proxy's own process group.
     const smokeTarget: { child?: ChildProcess } = {};
     const removeSignalCleanup = installSignalCleanup(() => smokeTarget.child);
 
-    const { command, args, shell, detached } = buildProxyCommand(port, configPath);
     const child: ChildProcess = spawn(command, args, {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],

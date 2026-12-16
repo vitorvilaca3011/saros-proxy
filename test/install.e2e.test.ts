@@ -264,6 +264,38 @@ describe('install e2e (npm pack -> install -> run)', () => {
     }
   });
 
+  it('installed setup smoke test runs against dist/index.js', async () => {
+    const port = await getRandomPort();
+    const configDir = join(workDir, 'setup-config');
+    const installedSetupJs = join(prefixDir, 'node_modules', 'saros-proxy', 'dist', 'cli', 'setup.js');
+
+    const { stdout, stderr } = await execFileAsync(process.execPath, [
+      installedSetupJs,
+      '--non-interactive',
+      '--no-encryption',
+      '--keys', 'main:sk-test-install-setup-1234567890',
+      '--port', String(port),
+      '--no-opencode-config',
+      '--quiet',
+      '--config', configDir,
+    ], {
+      cwd: workDir,
+      env: {
+        ...process.env,
+        XDG_CONFIG_HOME: join(homeDir, '.config'),
+        LOCALAPPDATA: join(homeDir, 'AppData', 'Local'),
+        HOME: homeDir,
+      },
+      timeout: 60_000,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+
+    const output = stdout + stderr;
+    expect(output).toContain('Smoke test passed');
+    expect(existsSync(join(configDir, 'config.yaml'))).toBe(true);
+    expect(await pollHealth(port, 1_000)).toBe(false);
+  }, 90_000);
+
   it('installed binary serves real traffic end-to-end', async () => {
     const upstream = await startMockUpstream();
     let child: ChildProcess | undefined;
