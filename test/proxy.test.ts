@@ -203,8 +203,14 @@ describe('prepareOutboundRequest', () => {
     return JSON.parse(body) as Record<string, unknown>;
   }
 
-  function prepare(body: string, modelId?: string, wantsStreamUsage = false, clientSessionId?: string) {
-    return prepareOutboundRequest(body, modelId, opencodeGoProvider, {
+  function prepare(
+    body: string,
+    modelId?: string,
+    wantsStreamUsage = false,
+    clientSessionId?: string,
+    provider: KeyProvider = opencodeGoProvider,
+  ) {
+    return prepareOutboundRequest(body, modelId, provider, {
       wantsStreamUsage,
       clientSessionId,
     });
@@ -320,7 +326,16 @@ describe('prepareOutboundRequest', () => {
 
   it('accepts a client session id at the 256-character limit', () => {
     const value = 'a'.repeat(256);
-    expect(prepare('{"model":"m","messages":[]}', 'm', false, value).sessionId).toBeUndefined();
+    expect(
+      prepare('{"model":"m","messages":[]}', 'm', false, value, commandcodeProvider).sessionId,
+    ).toBeUndefined();
+  });
+
+  it('leaves a non-empty OpenCode-Go session id unvalidated', () => {
+    const body = '{"model":"m","messages":[{"role":"user","content":"hi"}]}';
+    for (const value of ['a'.repeat(300), 'undefined', 'null']) {
+      expect(prepare(body, 'm', false, value).sessionId).toBeUndefined();
+    }
   });
 
   it('uses prompt_cache_key, Responses input string and input array as distinct seeds', () => {
@@ -352,6 +367,38 @@ describe('prepareOutboundRequest', () => {
     expect(noUserA).not.toBe(noUserB);
   });
 
+  it('hashes typed Responses input array items deterministically', () => {
+    const body = JSON.stringify({
+      model: 'm',
+      input: [
+        { type: 'message', role: 'user', content: 'hello' },
+        { type: 'message', role: 'assistant', content: 'hi' },
+      ],
+    });
+    const first = prepare(body, 'm').sessionId;
+    expect(first).toMatch(/^[0-9a-f]{32}$/);
+    expect(prepare(body, 'm').sessionId).toBe(first);
+  });
+
+  it('hashes a function_call_output-only Responses input deterministically per body', () => {
+    const body = JSON.stringify({
+      model: 'm',
+      previous_response_id: 'resp_1',
+      input: [{ type: 'function_call_output', call_id: 'call_1', output: 'ok' }],
+    });
+    const first = prepare(body, 'm').sessionId;
+    expect(first).toMatch(/^[0-9a-f]{32}$/);
+    expect(prepare(body, 'm').sessionId).toBe(first);
+
+    const nextTurn = prepare(JSON.stringify({
+      model: 'm',
+      previous_response_id: 'resp_2',
+      input: [{ type: 'function_call_output', call_id: 'call_2', output: 'ok' }],
+    }), 'm').sessionId;
+    expect(nextTurn).toMatch(/^[0-9a-f]{32}$/);
+    expect(nextTurn).not.toBe(first);
+  });
+
   it.each([
     ['literal null', 'null'],
     ['literal undefined', 'undefined'],
@@ -362,7 +409,13 @@ describe('prepareOutboundRequest', () => {
     ['non-ASCII', 'bad\u00e9value'],
     ['DEL (0x7f)', 'bad\u007fvalue'],
   ])('derives a session id when the client value is invalid (%s)', (_label, value) => {
-    const prepared = prepare('{"model":"m","messages":[{"role":"user","content":"hello"}]}', 'm', false, value);
+    const prepared = prepare(
+      '{"model":"m","messages":[{"role":"user","content":"hello"}]}',
+      'm',
+      false,
+      value,
+      commandcodeProvider,
+    );
     expect(prepared.sessionId).toMatch(/^[0-9a-f]{32}$/);
   });
 });
@@ -1923,6 +1976,21 @@ describe('createProxyApp — session header', () => {
     expect(upstreamHeaders(upstreamCallsTo(fetchMock, '/chat/completions')[0]).get('x-opencode-session')).toBe('client-session-1');
   });
 
+  it('forwards an over-long OpenCode-Go session id verbatim', async () => {
+    const fetchMock = mockFetch('{"ok":true}', { status: 200 });
+    const app = createProxyApp(makeConfig());
+    const value = 'a'.repeat(300);
+
+    await (await app.request('/v1/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hi' }] }),
+      headers: { 'content-type': 'application/json', 'x-opencode-session': value },
+    })).text();
+
+    const headers = upstreamHeaders(upstreamCallsTo(fetchMock, '/chat/completions')[0]);
+    expect(headers.get('x-opencode-session')).toBe(value);
+  });
+
   it('derives a CommandCode session id for commandcode keys without x-opencode-session', async () => {
     const fetchMock = mockFetch('{"ok":true}', { status: 200 });
     const app = createProxyApp(makeConfig({
@@ -2001,6 +2069,77 @@ describe('createProxyApp — session header', () => {
       String(url).endsWith('/provider/v1/chat/completions'),
     );
     expect(upstreamHeaders(chatCall as unknown[]).get('commandcode-session-id')).toBe('abc');
+  });
+
+  it('skips an invalid provider header and uses the next valid fallback', async () => {
+    const fetchMock = mockFetch('{"ok":true}', { status: 200 });
+    const app = createProxyApp(makeConfig({
+      keys: [{ label: 'cc', key: 'user_cc-key-0001', provider: 'commandcode' }],
+    }));
+
+    await (await app.request('/zen/go/v1/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hi' }] }),
+      headers: {
+        'content-type': 'application/json',
+        'CommandCode-Session-Id': 'null',
+        'x-session-id': 'abc',
+      },
+    })).text();
+
+    const chatCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).endsWith('/provider/v1/chat/completions'),
+    );
+    const headers = upstreamHeaders(chatCall as unknown[]);
+    expect(headers.get('commandcode-session-id')).toBe('abc');
+    expect(headers.get('x-session-id')).toBe('abc');
+  });
+
+  it('drops an invalid fallback session header and derives the primary id', async () => {
+    const fetchMock = mockFetch('{"ok":true}', { status: 200 });
+    const app = createProxyApp(makeConfig({
+      keys: [{ label: 'cc', key: 'user_cc-key-0001', provider: 'commandcode' }],
+    }));
+
+    await (await app.request('/zen/go/v1/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hi' }] }),
+      headers: {
+        'content-type': 'application/json',
+        'x-session-id': 'null',
+      },
+    })).text();
+
+    const chatCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).endsWith('/provider/v1/chat/completions'),
+    );
+    const headers = upstreamHeaders(chatCall as unknown[]);
+    expect(headers.get('commandcode-session-id')).toMatch(/^[0-9a-f]{32}$/);
+    expect(headers.get('x-session-id')).toBeNull();
+  });
+
+  it('prefers specific fallback headers over generic ones', async () => {
+    const fetchMock = mockFetch('{"ok":true}', { status: 200 });
+    const app = createProxyApp(makeConfig({
+      keys: [{ label: 'cc', key: 'user_cc-key-0001', provider: 'commandcode' }],
+    }));
+
+    await (await app.request('/zen/go/v1/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hi' }] }),
+      headers: {
+        'content-type': 'application/json',
+        'x-deepseek-harness-session-id': 'specific',
+        'session-id': 'generic',
+      },
+    })).text();
+
+    const chatCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).endsWith('/provider/v1/chat/completions'),
+    );
+    const headers = upstreamHeaders(chatCall as unknown[]);
+    expect(headers.get('commandcode-session-id')).toBe('specific');
+    expect(headers.get('session-id')).toBe('generic');
   });
 
   it('replaces an invalid client session value with a derived id', async () => {

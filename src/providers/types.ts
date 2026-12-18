@@ -84,18 +84,24 @@ export interface KeyProvider {
   /**
    * Header this provider uses to identify one conversation (upstream
    * routing + prompt-cache optimization). saros forwards a client-supplied
-   * value untouched and derives a stable one from the conversation when the
-   * client sends none — some harnesses only send it on a subset of their
-   * request paths, and the upstream rejects the rest outright
+   * value untouched (validated when `clientSessionHeaders` declares the
+   * contract) and derives a stable one from the conversation when the client
+   * sends none — some harnesses only send it on a subset of their request
+   * paths, and the upstream rejects the rest outright
    * (OpenCode Go: 400 `MissingSessionID`).
    */
   readonly sessionHeader?: string;
 
   /**
    * Extra client headers this upstream accepts as a conversation session id
-   * (fallbacks when `sessionHeader` is absent). The proxy takes the first
-   * non-empty value among `[sessionHeader, ...clientSessionHeaders]`,
-   * forwards it verbatim, and only derives an id when none is valid.
+   * (fallbacks when `sessionHeader` is absent). Declaring this list opts the
+   * provider into the validated session-id contract (1..256 printable ASCII,
+   * not literal "null"/"undefined"): the proxy takes the first valid value
+   * among `[sessionHeader, ...clientSessionHeaders]` in list order (specific
+   * headers before generic ones for CommandCode), forwards/copies it, drops
+   * invalid session headers, and derives an id only when none is valid.
+   * Providers without the list (OpenCode-Go) forward a non-empty client value
+   * verbatim without validation.
    */
   readonly clientSessionHeaders?: readonly string[];
 

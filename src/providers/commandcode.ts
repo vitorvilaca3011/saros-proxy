@@ -339,16 +339,18 @@ export const commandcodeProvider: KeyProvider = {
   // ASCII chars (0x20..0x7e), one stable value per conversation; missing it
   // answers 400 `session_id_required`. The API also accepts these client
   // headers as fallbacks, so a harness that already sends one keeps its
-  // stable conversation id.
+  // stable conversation id. Order is Saros's preference (specific headers
+  // before generic ones), not the order in the upstream docs: when two are
+  // present the first in this list wins.
   sessionHeader: 'CommandCode-Session-Id',
   clientSessionHeaders: [
     'X-Claude-Code-Session-Id',
-    'session-id',
-    'session_id',
-    'x-session-affinity',
     'x-deepseek-harness-session-id',
     'agent-session-id',
+    'x-session-affinity',
     'x-session-id',
+    'session-id',
+    'session_id',
   ],
 
   // Verified live (daemon.log, 2026-11-03..10): anything outside this ladder

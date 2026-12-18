@@ -1713,14 +1713,80 @@ describe('15. CommandCode session header', () => {
     expect(headers['x-session-id']).toBe('abc');
   });
 
-  it('replaces an invalid client session value with a derived id', async () => {
+  it('skips an invalid provider header and copies the next valid fallback', async () => {
     const res = await commandcodeChat(
       [{ role: 'user', content: 'hi' }],
-      { 'CommandCode-Session-Id': 'null' },
+      { 'CommandCode-Session-Id': 'null', 'x-session-id': 'abc' },
     );
 
     expect(res.status).toBe(200);
-    expect(String(lastChatHeaders()['commandcode-session-id'])).toMatch(/^[0-9a-f]{32}$/);
+    const headers = lastChatHeaders();
+    expect(headers['commandcode-session-id']).toBe('abc');
+    expect(headers['x-session-id']).toBe('abc');
+  });
+
+  it.each([
+    ['literal null', 'null'],
+    ['over 256 chars', 'a'.repeat(300)],
+    ['non-printable', 'bad\u00e9value'],
+  ])('replaces an invalid client session value with a derived id (%s)', async (_label, value) => {
+    const res = await commandcodeChat(
+      [{ role: 'user', content: 'hi' }],
+      { 'CommandCode-Session-Id': value },
+    );
+
+    expect(res.status).toBe(200);
+    const headers = lastChatHeaders();
+    expect(String(headers['commandcode-session-id'])).toMatch(/^[0-9a-f]{32}$/);
+    expect(headers['commandcode-session-id']).not.toBe(value);
+  });
+
+  it('drops an invalid fallback session header instead of forwarding it', async () => {
+    const res = await commandcodeChat(
+      [{ role: 'user', content: 'hi' }],
+      { 'x-session-id': 'null' },
+    );
+
+    expect(res.status).toBe(200);
+    const headers = lastChatHeaders();
+    expect(String(headers['commandcode-session-id'])).toMatch(/^[0-9a-f]{32}$/);
+    expect(headers['x-session-id']).toBeUndefined();
+  });
+
+  it('prefers a specific fallback header over a generic one', async () => {
+    const res = await commandcodeChat(
+      [{ role: 'user', content: 'hi' }],
+      { 'agent-session-id': 'specific', 'session_id': 'generic' },
+    );
+
+    expect(res.status).toBe(200);
+    expect(lastChatHeaders()['commandcode-session-id']).toBe('specific');
+  });
+
+  it('derives a stable CommandCode-Session-Id for Anthropic-format /v1/messages', async () => {
+    const post = () => pf(proxy.port, '/v1/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'ds-v4-flash@commandcode',
+        max_tokens: 16,
+        messages: [{ role: 'user', content: 'hi from messages' }],
+      }),
+    });
+    const lastMessagesHeaders = (): IncomingHttpHeaders => {
+      const sent = mockControl.getRequestLog()
+        .filter((entry) => entry.url.endsWith('/provider/v1/messages'))
+        .at(-1);
+      expect(sent).toBeDefined();
+      return sent!.headers;
+    };
+
+    expect((await post()).status).toBe(200);
+    const first = lastMessagesHeaders()['commandcode-session-id'];
+    expect(String(first)).toMatch(/^[0-9a-f]{32}$/);
+
+    expect((await post()).status).toBe(200);
+    expect(lastMessagesHeaders()['commandcode-session-id']).toBe(first);
   });
 
   it('derives distinct ids for Responses API string inputs', async () => {

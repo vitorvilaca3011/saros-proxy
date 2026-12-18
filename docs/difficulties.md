@@ -55,10 +55,14 @@ omits it, and forwards a client-supplied value untouched. When probing a credent
 on `/provider/v1/chat/completions`, `/responses` and `/messages`.
 
 **Avoided by.** Saros sends the header on every CommandCode request: it forwards a valid client value
-verbatim, accepts CommandCode's documented fallback headers (copying the first valid value into
-`CommandCode-Session-Id` and leaving the original header intact), or derives a stable id from the
-conversation (`conversationSessionId` in `src/proxy.ts`, reading `prompt_cache_key`, the first user
-message, or the Responses `input`). When probing by hand, send the header.
+verbatim, accepts CommandCode's documented fallback headers (first valid value by Saros's preference
+order — specific headers before generic ones; invalid values are skipped and invalid session headers
+are dropped from the forwarded request), or derives a stable id from the conversation
+(`conversationSessionId` in `src/proxy.ts`, reading `prompt_cache_key`, the first user message, or the
+Responses `input`). On `/v1/responses` with `previous_response_id` and a short `input` (for example
+only `function_call_output`), each turn carries only the new delta so the derived id changes per
+request: the client must send a session header (or a stable `prompt_cache_key`). When probing by hand,
+send the header.
 
 ## The model catalogue is cold for the first seconds after boot
 

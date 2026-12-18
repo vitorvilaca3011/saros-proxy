@@ -52,10 +52,10 @@ afterwards.
 ## OpenCode-Go specifics
 
 - **The session header is mandatory.** `x-opencode-session` is used for routing and prompt caching.
-  Saros forwards a valid client-supplied value untouched (1..256 printable ASCII characters) and
-  derives one from the conversation (model + first user turn) when the client sends none — a harness
-  that only attaches the header on some request paths would otherwise get `400 MissingSessionID`. A
-  probe without it answers `400` before it looks at the credential, which reads like a broken key.
+  Saros forwards a client-supplied value untouched and derives one from the conversation (model + first
+  user turn) when the client sends none — a harness that only attaches the header on some request
+  paths would otherwise get `400 MissingSessionID`. A probe without it answers `400` before it looks
+  at the credential, which reads like a broken key.
 - **The user agent is fixed.** Cloudflare in front of `opencode.ai` rejects forwarded browser agents, so
   every request carries `User-Agent: cli`, including the usage probe.
 
@@ -68,11 +68,16 @@ afterwards.
   (`/chat/completions`, `/responses`, `/messages`) answer `400 session_id_required` without
   `CommandCode-Session-Id` (1..256 printable ASCII characters, one stable value per conversation).
   Saros forwards a valid value verbatim; when the client sends none under that header it accepts
-  CommandCode's documented fallback headers (`X-Claude-Code-Session-Id`, `session-id`, `session_id`,
-  `x-session-affinity`, `x-deepseek-harness-session-id`, `agent-session-id`, `x-session-id`) and copies
-  the first valid one into `CommandCode-Session-Id` while leaving the original header intact.
-  Without either it derives a stable id from the conversation (`prompt_cache_key`, first user
-  message, or the Responses `input`). An invalid or empty client value is ignored and derived instead.
+  CommandCode's documented fallback headers in Saros's preference order (specific before generic:
+  `X-Claude-Code-Session-Id`, `x-deepseek-harness-session-id`, `agent-session-id`,
+  `x-session-affinity`, `x-session-id`, `session-id`, `session_id`) and copies the first valid one
+  into `CommandCode-Session-Id` while leaving the original header intact when it is valid. Invalid or
+  empty values are skipped, invalid session headers are dropped from the forwarded request, and
+  without a valid header Saros derives a stable id from the conversation (`prompt_cache_key`, first
+  user message, or the Responses `input`). On `/v1/responses` with `previous_response_id` and a
+  short `input` (for example only `function_call_output`), every turn carries only the new delta, so
+  the derived id changes per request: the client must send a session header (or a stable
+  `prompt_cache_key`) to keep one id for the whole conversation.
 - **`reasoning_effort` is whitelisted.** A value outside `off|low|medium|high|xhigh|max` is a
   `400 invalid_request_error` with `param: reasoning_effort`. Known aliases (`minimal` → `low`, and the
   rest of the alias table) are remapped in place; a value with no alias is **removed** from the body and

@@ -187,7 +187,7 @@ export interface OutboundRequest {
   bodyText: string;
   /**
    * Value for `provider.sessionHeader` when saros had to derive one; absent
-   * when the client supplied a valid value (forwarded verbatim upstream).
+   * when the client supplied a value forwarded verbatim upstream.
    */
   sessionId?: string;
   /**
@@ -269,10 +269,11 @@ function isUserMessage(value: unknown): boolean {
  *
  * The system prompt is deliberately excluded: harnesses rewrite it on every
  * turn (timestamps, injected context), which would change the id per request.
- * A `previous_response_id` with a short `input` does not identify a
- * conversation either -- every turn carries only the short input -- and in
- * that case a client-supplied session id in the headers takes precedence
- * (see resolveClientSessionId).
+ * A `previous_response_id` with a short `input` (for example only a
+ * `function_call_output`) does not identify a conversation: every turn carries
+ * only the new delta, so the derived id changes per request. In that mode the
+ * client must send a session header (see resolveClientSessionId) or a stable
+ * `prompt_cache_key` to keep one id for the whole conversation.
  */
 function conversationSeed(parsed: Record<string, unknown>): string {
   const promptCacheKey = parsed.prompt_cache_key;
@@ -311,8 +312,9 @@ function conversationSessionId(parsed: Record<string, unknown>, modelId: string 
 /**
  * Provider session-id contract: 1..256 printable ASCII characters
  * (0x20..0x7e), and not the literal "null"/"undefined" some clients
- * stringify from a missing value. Anything else is treated as absent so
- * saros derives a valid id instead of forwarding garbage upstream
+ * stringify from a missing value. Applied only to providers that declare
+ * `clientSessionHeaders` (CommandCode); anything else is ignored so saros
+ * derives a valid id instead of forwarding garbage upstream
  * (CommandCode: 400 `session_id_required`).
  */
 function isValidSessionValue(value: string | undefined): value is string {
@@ -327,18 +329,24 @@ function isValidSessionValue(value: string | undefined): value is string {
 }
 
 /**
- * First non-empty client header among the provider's session header and its
- * documented fallback headers (Headers.get is case-insensitive). An invalid
- * value yields undefined so the conversation id is derived; garbage is never
- * copied into the provider header.
+ * First valid client header among the provider's session header and its
+ * documented fallback headers (Headers.get is case-insensitive). Invalid and
+ * empty values are skipped so a later valid fallback still wins; providers
+ * that do not declare `clientSessionHeaders` (OpenCode-Go) forward the first
+ * non-empty value verbatim.
  */
 function resolveClientSessionId(headers: Headers, provider: KeyProvider): string | undefined {
   if (!provider.sessionHeader) return undefined;
-  const names = [provider.sessionHeader, ...(provider.clientSessionHeaders ?? [])];
+  const fallbacks = provider.clientSessionHeaders;
+  if (fallbacks === undefined) {
+    const value = headers.get(provider.sessionHeader);
+    return value === null || value === '' ? undefined : value;
+  }
+  const names = [provider.sessionHeader, ...fallbacks];
   for (const name of names) {
     const value = headers.get(name);
     if (value === null || value === '') continue;
-    return isValidSessionValue(value) ? value : undefined;
+    if (isValidSessionValue(value)) return value;
   }
   return undefined;
 }
@@ -391,9 +399,10 @@ export function prepareOutboundRequest(
     : undefined;
   if (effortAdjusted) changed = true;
 
-  const clientSessionId = isValidSessionValue(options.clientSessionId)
-    ? options.clientSessionId
-    : undefined;
+  const rawClientSessionId = options.clientSessionId;
+  const clientSessionId = provider.clientSessionHeaders !== undefined
+    ? (isValidSessionValue(rawClientSessionId) ? rawClientSessionId : undefined)
+    : (rawClientSessionId || undefined);
   const sessionId = provider.sessionHeader && !clientSessionId
     ? conversationSessionId(parsed, modelId)
     : undefined;
@@ -846,12 +855,18 @@ function buildFetchOptions(opts: {
   }
   // Some upstreams require a stable per-conversation session id and reject
   // requests without one (OpenCode Go: 400 MissingSessionID; CommandCode:
-  // 400 session_id_required). The value is either the client's valid id --
-  // rewritten with the same value when it came from a fallback header, and
-  // idempotent when the client sent the provider header itself -- or one
-  // derived from the conversation.
-  if (opts.sessionId && opts.provider?.sessionHeader) {
-    headers.set(opts.provider.sessionHeader, opts.sessionId);
+  // 400 session_id_required). Drop invalid session headers before writing the
+  // resolved id: under the validated contract (CommandCode) a fallback value
+  // such as "null" must not reach upstream even alongside a valid/derived
+  // primary header. OpenCode-Go has no contract and a non-empty client value
+  // is written back unchanged below.
+  const sessionHeader = opts.provider?.sessionHeader;
+  if (sessionHeader) {
+    for (const name of [sessionHeader, ...(opts.provider?.clientSessionHeaders ?? [])]) {
+      const value = headers.get(name);
+      if (value !== null && !isValidSessionValue(value)) headers.delete(name);
+    }
+    if (opts.sessionId) headers.set(sessionHeader, opts.sessionId);
   }
   const options: RequestInit & { duplex?: 'half' } = { method: opts.method, headers };
   if (!opts.bodyText) return options;
