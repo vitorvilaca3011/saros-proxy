@@ -7,7 +7,6 @@
 
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { rateLimiter } from 'hono-rate-limiter';
 import type { Context } from 'hono';
 import crypto from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -41,6 +40,7 @@ import {
   RATE_LIMIT_WINDOW_MS,
   RATE_LIMIT_MAX,
 } from './constants.js';
+import { createRateLimiter } from './rate-limit.js';
 import { getModelsList } from './models-fetcher.js';
 import { maybeRefreshUsage } from './usage-client.js';
 import { recordModelRequest } from './model-stats.js';
@@ -430,13 +430,6 @@ function providerForKey(key: KeySnapshot, modelId?: string): KeyProvider {
     if (pinned) return pinned;
   }
   return getProvider(key.provider as ProviderId) ?? getProvider('opencode-go')!;
-}
-
-// Augment Hono's ContextVariableMap for @hono/node-server remote address
-declare module 'hono' {
-  interface ContextVariableMap {
-    remote: { address: string };
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1601,20 +1594,9 @@ export function createProxyApp(config: ProxyConfig): Hono {
   const app = new Hono();
 
   // --- Rate limiting (prevent DoS and key exhaustion) ---
-  app.use('*', rateLimiter({
+  app.use('*', createRateLimiter({
     windowMs: RATE_LIMIT_WINDOW_MS,
     limit: RATE_LIMIT_MAX,
-    standardHeaders: true, // Return rate limit info in headers
-    keyGenerator: (c) => {
-      const forwarded = c.req.header('x-forwarded-for');
-      if (forwarded) return forwarded.split(',')[0].trim();
-      const realIp = c.req.header('x-real-ip');
-      if (realIp) return realIp;
-      // Fall back to socket remote address for direct connections
-      // c.get('remote') is set by @hono/node-server via ContextVariableMap augmentation
-      return c.get('remote')?.address ?? 'unknown';
-    },
-    message: { error: 'Too many requests, please try again later' },
   }));
 
   // --- CORS (configurable origins) ---
