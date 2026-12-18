@@ -1,6 +1,10 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { Hono } from 'hono';
-import { createRateLimiter, type RateLimitOptions } from '../src/rate-limit.js';
+import {
+  createRateLimitStore,
+  createRateLimiter,
+  type RateLimitOptions,
+} from '../src/rate-limit.js';
 
 const WINDOW_MS = 60_000;
 
@@ -71,8 +75,10 @@ describe('createRateLimiter', () => {
     await afterWindow.text();
   });
 
-  it('keys default requests by x-forwarded-for, x-real-ip, remote and unknown', async () => {
+  it('keys default requests by x-forwarded-for, x-real-ip, test-injected remote and unknown', async () => {
     const app = new Hono();
+    // `remote` is an optional context variable not populated by
+    // @hono/node-server; this middleware injects it to exercise the fallback.
     app.use('*', async (c, next) => {
       const remote = c.req.header('x-test-remote');
       if (remote) c.set('remote', { address: remote });
@@ -144,22 +150,27 @@ describe('createRateLimiter', () => {
   it('prunes expired keys opportunistically while keeping active ones', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
-    const app = createTestApp({ limit: 2, windowMs: 60_000 });
+    const store = createRateLimitStore(60_000);
+    const app = createTestApp({ limit: 2, windowMs: 60_000, store });
     const forIp = (ip: string) => ({ headers: { 'x-real-ip': ip } });
 
     expect((await app.request('/ping', forIp('a'))).status).toBe(200);
     expect((await app.request('/ping', forIp('b'))).status).toBe(200);
+    expect(store.size).toBe(2);
 
     vi.advanceTimersByTime(60_000);
     expect((await app.request('/ping', forIp('a'))).status).toBe(200);
+    expect(store.size).toBe(1);
 
     vi.advanceTimersByTime(30_000);
     expect((await app.request('/ping', forIp('c'))).status).toBe(200);
+    expect(store.size).toBe(2);
 
     vi.advanceTimersByTime(30_000);
     const cSecond = await app.request('/ping', forIp('c'));
     expect(cSecond.status).toBe(200);
     expect(cSecond.headers.get('ratelimit-remaining')).toBe('0');
     expect(cSecond.headers.get('ratelimit-reset')).toBe('30');
+    expect(store.size).toBe(1);
   });
 });

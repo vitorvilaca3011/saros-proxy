@@ -12,8 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Hono 5 (`4.13.22` -> `5.0.3`) and rate limiting moved in-tree.** `hono-rate-limiter` was removed:
   its latest release (0.5.4) only accepts Hono 4 as a peer, so `npm ci` failed with `ERESOLVE` on
   Hono 5. The 100 req/min per IP fixed window now lives in `src/rate-limit.ts` with the same
-  behaviour: window anchored on the first request per key, key from `x-forwarded-for`, `x-real-ip`
-  or the socket address, draft-6 `RateLimit-*` headers on every response, `429`
+  behaviour: window anchored on the first request per key, key from `x-forwarded-for`, `x-real-ip`,
+  the optional `remote` context variable or `unknown`, draft-6 `RateLimit-*` headers on every response, `429`
   `{"error":"Too many requests, please try again later"}` plus `Retry-After` when exceeded, isolated
   counters per app and opportunistic expiration with no timer.
 - **Node.js >= 22.12.0 required.** Hono 5 is ESM-only and declares `engines.node >= 22.12.0`.

@@ -9,11 +9,12 @@
 
 import type { Context, MiddlewareHandler } from 'hono';
 
-// `@hono/node-server` puts the socket address on the context; declare it here
-// because this module is where the fallback key generator reads it.
+// Optional context variable: callers/tests may populate it, but
+// `@hono/node-server` does not set it (it exposes `getConnInfo(c)` instead).
+// Direct connections without x-forwarded-for or x-real-ip fall back to 'unknown'.
 declare module 'hono' {
   interface ContextVariableMap {
-    remote: { address: string };
+    remote?: { address: string };
   }
 }
 
@@ -22,13 +23,24 @@ export interface RateLimitOptions {
   windowMs: number;
   /** Requests allowed per window; the next one is rejected with 429. */
   limit: number;
-  /** Client key. Defaults to forwarded IP, real IP, socket address, then 'unknown'. */
+  /** Client key. Defaults to forwarded IP, real IP, optional remote variable, then 'unknown'. */
   keyGenerator?: (c: Context) => string;
+  /** Counter store; defaults to a fresh in-memory store owned by this middleware. */
+  store?: RateLimitStore;
 }
 
-interface ClientWindow {
+export interface RateLimitClient {
   hits: number;
   resetAt: number;
+}
+
+export interface RateLimitStore {
+  /** Drops expired keys when at least one full window has passed since the previous prune. */
+  prune(now: number): void;
+  /** Counts one request for the key, starting a new window when it expired. */
+  hit(key: string, now: number): RateLimitClient;
+  /** Number of tracked keys, including expired entries not yet pruned. */
+  readonly size: number;
 }
 
 const RATE_LIMIT_ERROR = { error: 'Too many requests, please try again later' } as const;
@@ -41,30 +53,51 @@ function defaultKeyGenerator(c: Context): string {
   return c.get('remote')?.address ?? 'unknown';
 }
 
-export function createRateLimiter(options: RateLimitOptions): MiddlewareHandler {
-  const { windowMs, limit, keyGenerator = defaultKeyGenerator } = options;
-  const clients = new Map<string, ClientWindow>();
-  let lastSweep = 0;
+export function createRateLimitStore(windowMs: number): RateLimitStore {
+  const clients = new Map<string, RateLimitClient>();
+  let lastPrune = 0;
 
-  const sweepExpired = (now: number): void => {
-    if (now - lastSweep < windowMs) return;
-    lastSweep = now;
+  const prune = (now: number): void => {
+    if (now - lastPrune < windowMs) return;
+    lastPrune = now;
     for (const [key, client] of clients) {
       if (client.resetAt <= now) clients.delete(key);
     }
   };
 
-  return async (c, next) => {
-    const now = Date.now();
-    sweepExpired(now);
-
-    const key = keyGenerator(c);
+  const hit = (key: string, now: number): RateLimitClient => {
     let client = clients.get(key);
     if (!client || client.resetAt <= now) {
       client = { hits: 0, resetAt: now + windowMs };
       clients.set(key, client);
     }
     client.hits += 1;
+    return client;
+  };
+
+  return {
+    prune,
+    hit,
+    get size() {
+      return clients.size;
+    },
+  };
+}
+
+export function createRateLimiter(options: RateLimitOptions): MiddlewareHandler {
+  const {
+    windowMs,
+    limit,
+    keyGenerator = defaultKeyGenerator,
+    store = createRateLimitStore(windowMs),
+  } = options;
+
+  return async (c, next) => {
+    const now = Date.now();
+    store.prune(now);
+
+    const key = keyGenerator(c);
+    const client = store.hit(key, now);
 
     const windowSeconds = Math.ceil(windowMs / 1_000);
     const resetSeconds = Math.max(0, Math.ceil((client.resetAt - now) / 1_000));

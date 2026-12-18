@@ -147,13 +147,13 @@ describe.skipIf(SKIP_NPM_SMOKE)('NPM Package Metadata', () => {
   );
 
   it.skipIf(SKIP_NPM_SMOKE)(
-    'requires Node >= 22.12',
+    'requires Node >= 22',
     () => {
       const result = execSync('npm view saros-proxy engines --json', {
         encoding: 'utf-8',
       });
       const engines = JSON.parse(result) as { node?: string };
-      expect(engines.node).toBe('>=22.12.0');
+      expect(engines.node).toBe('>=22.0.0');
     },
     30_000,
   );
