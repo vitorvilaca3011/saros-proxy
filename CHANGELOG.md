@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **CommandCode requests now carry `CommandCode-Session-Id`.** Since 2026-12-23 00:00 UTC the
+  CommandCode provider API answers `400 session_id_required` on `/provider/v1` routes without a
+  conversation id in that header (1..256 printable ASCII characters, one stable value per
+  conversation). Saros forwards a valid client-supplied value verbatim, accepts CommandCode's
+  documented fallback headers (`X-Claude-Code-Session-Id`, `session-id`, `session_id`,
+  `x-session-affinity`, `x-deepseek-harness-session-id`, `agent-session-id`, `x-session-id`) and
+  copies the first valid one into `CommandCode-Session-Id`, and otherwise derives a stable id from
+  the conversation. The derivation also reads Responses API `input` (string or item array) and
+  `prompt_cache_key`, so `/v1/responses` requests no longer share one constant id per model. An
+  invalid or empty client value is ignored and the id is derived instead.
+
 ### Fixed
 
 - **`sync-models` no longer hides a metadata fallback or a misleading rotation count.**

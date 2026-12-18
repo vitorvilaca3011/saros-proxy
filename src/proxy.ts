@@ -185,7 +185,10 @@ function targetModelId(modelId: string | undefined, provider: KeyProvider): stri
 /** Outbound body plus the session id saros must add when the client sent none. */
 export interface OutboundRequest {
   bodyText: string;
-  /** Value for `provider.sessionHeader`; absent when the client supplied one. */
+  /**
+   * Value for `provider.sessionHeader` when saros had to derive one; absent
+   * when the client supplied a valid value (forwarded verbatim upstream).
+   */
   sessionId?: string;
   /**
    * Set when `reasoning_effort` (or `reasoning.effort`) had to be rewritten
@@ -246,26 +249,98 @@ function sanitizeReasoningEffort(
   return adjusted;
 }
 
+/** Upper bound for the conversation seed hashed into a session id. */
+const MAX_SESSION_SEED_LENGTH = 4_000;
+
+/** True for a messages or input item whose role is 'user'. */
+function isUserMessage(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    && 'role' in value && value.role === 'user';
+}
+
 /**
- * Stable conversation fingerprint. The same conversation (same model, same
- * first user turn) maps to the same id on every request, so upstream routing
- * and prompt caching stay coherent, while a different conversation gets a
- * different id. The system prompt is deliberately excluded: harnesses
- * rewrite it on every turn (timestamps, injected context), which would make
- * the id change per request and defeat the purpose.
+ * Conversation identity seed built from the request body. Preference order:
+ *  1. `prompt_cache_key` (OpenAI): the strongest conversation identity a
+ *     client can put in the body.
+ *  2. First user message in `messages` (chat/completions, messages API).
+ *  3. Responses API `input`: a string is used as-is; an array takes its first
+ *     user item, or its first two items when no user item exists.
+ *  4. First two `messages` entries (existing fallback for system-only bodies).
+ *
+ * The system prompt is deliberately excluded: harnesses rewrite it on every
+ * turn (timestamps, injected context), which would change the id per request.
+ * A `previous_response_id` with a short `input` does not identify a
+ * conversation either -- every turn carries only the short input -- and in
+ * that case a client-supplied session id in the headers takes precedence
+ * (see resolveClientSessionId).
+ */
+function conversationSeed(parsed: Record<string, unknown>): string {
+  const promptCacheKey = parsed.prompt_cache_key;
+  if (typeof promptCacheKey === 'string' && promptCacheKey) return promptCacheKey;
+
+  const messages: unknown[] = Array.isArray(parsed.messages) ? parsed.messages : [];
+  const firstUser = messages.find(isUserMessage);
+  if (firstUser !== undefined) return JSON.stringify(firstUser);
+
+  const input = parsed.input;
+  if (typeof input === 'string' && input) return input;
+  if (Array.isArray(input)) {
+    const firstInputUser = input.find(isUserMessage);
+    if (firstInputUser !== undefined) return JSON.stringify(firstInputUser);
+    if (input.length > 0) return JSON.stringify(input.slice(0, 2));
+  }
+
+  return JSON.stringify(messages.slice(0, 2));
+}
+
+/**
+ * Stable conversation fingerprint. The same conversation maps to the same id
+ * on every request, so upstream routing and prompt caching stay coherent,
+ * while a different conversation gets a different id. Hash shape:
+ * `${modelId}\n<seed>`, truncated to 32 hex.
  */
 function conversationSessionId(parsed: Record<string, unknown>, modelId: string | undefined): string {
-  const messages: unknown[] = Array.isArray(parsed.messages) ? parsed.messages : [];
-  const firstUser = messages.find(
-    (message) => typeof message === 'object' && message !== null && !Array.isArray(message)
-      && 'role' in message && message.role === 'user',
-  );
-  const seed = firstUser ?? messages.slice(0, 2);
+  const seed = conversationSeed(parsed).slice(0, MAX_SESSION_SEED_LENGTH);
   return crypto
     .createHash('sha256')
-    .update(`${modelId ?? String(parsed.model ?? '')}\n${JSON.stringify(seed).slice(0, 4_000)}`)
+    .update(`${modelId ?? String(parsed.model ?? '')}\n${seed}`)
     .digest('hex')
     .slice(0, 32);
+}
+
+/**
+ * Provider session-id contract: 1..256 printable ASCII characters
+ * (0x20..0x7e), and not the literal "null"/"undefined" some clients
+ * stringify from a missing value. Anything else is treated as absent so
+ * saros derives a valid id instead of forwarding garbage upstream
+ * (CommandCode: 400 `session_id_required`).
+ */
+function isValidSessionValue(value: string | undefined): value is string {
+  if (!value) return false;
+  if (value.length > 256) return false;
+  if (value === 'null' || value === 'undefined') return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
+/**
+ * First non-empty client header among the provider's session header and its
+ * documented fallback headers (Headers.get is case-insensitive). An invalid
+ * value yields undefined so the conversation id is derived; garbage is never
+ * copied into the provider header.
+ */
+function resolveClientSessionId(headers: Headers, provider: KeyProvider): string | undefined {
+  if (!provider.sessionHeader) return undefined;
+  const names = [provider.sessionHeader, ...(provider.clientSessionHeaders ?? [])];
+  for (const name of names) {
+    const value = headers.get(name);
+    if (value === null || value === '') continue;
+    return isValidSessionValue(value) ? value : undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -279,7 +354,7 @@ function conversationSessionId(parsed: Record<string, unknown>, modelId: string 
  *    it declares one (see sanitizeReasoningEffort) — gateways answer 400 for
  *    a value they don't know, with no retry;
  *  - derive a conversation session id when the provider needs one and the
- *    client didn't send it (see conversationSessionId).
+ *    client sent no valid id (see conversationSessionId).
  *
  * The original text is returned untouched when nothing changes (or the body
  * isn't a JSON object), so most requests pay no re-serialization.
@@ -316,7 +391,10 @@ export function prepareOutboundRequest(
     : undefined;
   if (effortAdjusted) changed = true;
 
-  const sessionId = provider.sessionHeader && !options.clientSessionId
+  const clientSessionId = isValidSessionValue(options.clientSessionId)
+    ? options.clientSessionId
+    : undefined;
+  const sessionId = provider.sessionHeader && !clientSessionId
     ? conversationSessionId(parsed, modelId)
     : undefined;
 
@@ -652,16 +730,32 @@ async function executeSingleAttempt(attempt: number, ctx: RetryContext): Promise
   );
   const upstreamUrl = resolveUpstreamUrl(ctx.config, provider, ctx.path);
   const sessionHeader = provider.sessionHeader;
+  const clientSessionId = resolveClientSessionId(ctx.incomingHeaders, provider);
   const prepared = ctx.bodyText
     ? prepareOutboundRequest(ctx.bodyText, ctx.modelId, provider, {
         // `stream_options` is a Chat Completions field — never inject it into
         // other streaming surfaces (e.g. the Responses API).
         wantsStreamUsage: ctx.kind === 'streaming' && ctx.path.endsWith('/chat/completions'),
-        clientSessionId: sessionHeader
-          ? ctx.incomingHeaders.get(sessionHeader) ?? undefined
-          : undefined,
+        clientSessionId,
       })
     : { bodyText: ctx.bodyText };
+  // A client id taken from a fallback header (e.g. x-session-id) is also
+  // written to provider.sessionHeader so the required header is always
+  // present and the upstream does not depend on its own fallback lookup. The
+  // original fallback header is still forwarded verbatim by
+  // buildUpstreamHeaders; a client value for provider.sessionHeader itself is
+  // rewritten with the same value.
+  const sessionId = prepared.sessionId ?? clientSessionId;
+  if (sessionHeader) {
+    logger.debug(
+      {
+        requestId: ctx.requestId,
+        provider: provider.id,
+        source: prepared.sessionId ? 'derived' : clientSessionId ? 'client' : 'none',
+      },
+      'session id resolved',
+    );
+  }
   if (prepared.effortAdjusted) {
     logger.warn(
       {
@@ -681,7 +775,7 @@ async function executeSingleAttempt(attempt: number, ctx: RetryContext): Promise
     incomingHeaders: ctx.incomingHeaders,
     bearerToken: key.key,
     provider,
-    sessionId: prepared.sessionId,
+    sessionId,
   });
 
   const attemptStarted = Date.now();
@@ -737,7 +831,10 @@ function buildFetchOptions(opts: {
   incomingHeaders: Headers;
   bearerToken: string;
   provider?: KeyProvider;
-  /** Derived conversation id, added only when the client sent none. */
+  /**
+   * Value for `provider.sessionHeader`: the client's valid id (from the
+   * header itself or copied from a fallback) or a derived conversation id.
+   */
   sessionId?: string;
 }): RequestInit & { duplex?: 'half' } {
   const headers = buildUpstreamHeaders(opts.incomingHeaders, opts.bearerToken);
@@ -748,8 +845,11 @@ function buildFetchOptions(opts: {
     }
   }
   // Some upstreams require a stable per-conversation session id and reject
-  // requests without one (OpenCode Go: 400 MissingSessionID). A client that
-  // sends its own value keeps it — it was forwarded verbatim above.
+  // requests without one (OpenCode Go: 400 MissingSessionID; CommandCode:
+  // 400 session_id_required). The value is either the client's valid id --
+  // rewritten with the same value when it came from a fallback header, and
+  // idempotent when the client sent the provider header itself -- or one
+  // derived from the conversation.
   if (opts.sessionId && opts.provider?.sessionHeader) {
     headers.set(opts.provider.sessionHeader, opts.sessionId);
   }

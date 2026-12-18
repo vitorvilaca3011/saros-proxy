@@ -46,6 +46,20 @@ client.
 **Avoided by.** Saros derives the header from the conversation (model + first user turn) when the client
 omits it, and forwards a client-supplied value untouched. When probing a credential by hand, send it.
 
+## `400 session_id_required` from api.commandcode.ai
+
+**Symptom.** CommandCode requests answer `400 session_id_required` instead of reaching the model.
+
+**Cause.** Since 2026-12-23 00:00 UTC the CommandCode provider API requires a conversation id in
+`CommandCode-Session-Id` (1..256 printable ASCII characters, the same value for the whole conversation)
+on `/provider/v1/chat/completions`, `/responses` and `/messages`.
+
+**Avoided by.** Saros sends the header on every CommandCode request: it forwards a valid client value
+verbatim, accepts CommandCode's documented fallback headers (copying the first valid value into
+`CommandCode-Session-Id` and leaving the original header intact), or derives a stable id from the
+conversation (`conversationSessionId` in `src/proxy.ts`, reading `prompt_cache_key`, the first user
+message, or the Responses `input`). When probing by hand, send the header.
+
 ## The model catalogue is cold for the first seconds after boot
 
 **Symptom.** Right after a restart, a bare model name is routed to the wrong provider and comes back

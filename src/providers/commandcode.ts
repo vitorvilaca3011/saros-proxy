@@ -335,6 +335,22 @@ export const commandcodeProvider: KeyProvider = {
   // accounting — CommandCode exposes no quota API to poll.
   supportsStreamUsage: true,
 
+  // Required on /provider/v1 since 2026-12-23 00:00 UTC: 1..256 printable
+  // ASCII chars (0x20..0x7e), one stable value per conversation; missing it
+  // answers 400 `session_id_required`. The API also accepts these client
+  // headers as fallbacks, so a harness that already sends one keeps its
+  // stable conversation id.
+  sessionHeader: 'CommandCode-Session-Id',
+  clientSessionHeaders: [
+    'X-Claude-Code-Session-Id',
+    'session-id',
+    'session_id',
+    'x-session-affinity',
+    'x-deepseek-harness-session-id',
+    'agent-session-id',
+    'x-session-id',
+  ],
+
   // Verified live (daemon.log, 2026-11-03..10): anything outside this ladder
   // is a 400 `Invalid option ... param reasoning_effort`; CommandCode does
   // not accept `minimal`, which pi/omp send for the smol role.

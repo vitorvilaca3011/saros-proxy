@@ -12,7 +12,7 @@ below are the cases where it does.
 | Key prefix | `oc_sk_` (definitive) | `user_` (definitive); `sk-…` console keys are shared and need `provider: commandcode` |
 | Chat surface Saros forwards to | `/zen/go/v1/...` (canonical) | `/provider/v1/...` (remapped per request) |
 | Quota endpoints | `GET /zen/go/v1/usage` | `GET /alpha/billing/credits` (windows), `GET /alpha/billing/subscriptions` (plan) |
-| Session header | required: `x-opencode-session` | not used |
+| Session header | required: `x-opencode-session` | required: `CommandCode-Session-Id` (client fallback headers accepted) |
 | Identity headers | `Authorization` + `User-Agent: cli` (Cloudflare rejects browser UAs) | `Authorization` + the `X-Command-Code-CLI-*` identity set |
 | `reasoning_effort` | forwarded as sent | validated against `off\|low\|medium\|high\|xhigh\|max` |
 | Model names | provider-native ids | vendor-prefixed ids; `claude-*` only over `/messages` |
@@ -52,10 +52,10 @@ afterwards.
 ## OpenCode-Go specifics
 
 - **The session header is mandatory.** `x-opencode-session` is used for routing and prompt caching.
-  Saros forwards a client-supplied value untouched and derives one from the conversation (model + first
-  user turn) when the client sends none — a harness that only attaches the header on some request paths
-  would otherwise get `400 MissingSessionID`. A probe without it answers `400` before it looks at the
-  credential, which reads like a broken key.
+  Saros forwards a valid client-supplied value untouched (1..256 printable ASCII characters) and
+  derives one from the conversation (model + first user turn) when the client sends none — a harness
+  that only attaches the header on some request paths would otherwise get `400 MissingSessionID`. A
+  probe without it answers `400` before it looks at the credential, which reads like a broken key.
 - **The user agent is fixed.** Cloudflare in front of `opencode.ai` rejects forwarded browser agents, so
   every request carries `User-Agent: cli`, including the usage probe.
 
@@ -64,6 +64,15 @@ afterwards.
 - **Cloudflare sits in front of the API.** A missing or browser-like `User-Agent` gets
   `403 error code: 1010`; Saros sends the CLI identity instead. The same wall protects the
   `/alpha` routes, which is why a bare `curl` can fail where the proxy succeeds.
+- **The session header is mandatory since 2026-12-23 00:00 UTC.** `/provider/v1` routes
+  (`/chat/completions`, `/responses`, `/messages`) answer `400 session_id_required` without
+  `CommandCode-Session-Id` (1..256 printable ASCII characters, one stable value per conversation).
+  Saros forwards a valid value verbatim; when the client sends none under that header it accepts
+  CommandCode's documented fallback headers (`X-Claude-Code-Session-Id`, `session-id`, `session_id`,
+  `x-session-affinity`, `x-deepseek-harness-session-id`, `agent-session-id`, `x-session-id`) and copies
+  the first valid one into `CommandCode-Session-Id` while leaving the original header intact.
+  Without either it derives a stable id from the conversation (`prompt_cache_key`, first user
+  message, or the Responses `input`). An invalid or empty client value is ignored and derived instead.
 - **`reasoning_effort` is whitelisted.** A value outside `off|low|medium|high|xhigh|max` is a
   `400 invalid_request_error` with `param: reasoning_effort`. Known aliases (`minimal` → `low`, and the
   rest of the alias table) are remapped in place; a value with no alias is **removed** from the body and

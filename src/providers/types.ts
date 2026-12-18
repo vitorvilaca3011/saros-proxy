@@ -92,6 +92,14 @@ export interface KeyProvider {
   readonly sessionHeader?: string;
 
   /**
+   * Extra client headers this upstream accepts as a conversation session id
+   * (fallbacks when `sessionHeader` is absent). The proxy takes the first
+   * non-empty value among `[sessionHeader, ...clientSessionHeaders]`,
+   * forwards it verbatim, and only derives an id when none is valid.
+   */
+  readonly clientSessionHeaders?: readonly string[];
+
+  /**
    * Reasoning-effort values this upstream accepts, lowercase. When present,
    * saros normalizes the client's `reasoning_effort` (and
    * `reasoning.effort`) to this vocabulary before forwarding, because some
