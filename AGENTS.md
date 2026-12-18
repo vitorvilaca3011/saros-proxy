@@ -8,8 +8,8 @@ fails over before a key exhausts, and writes the client configuration of the
 coding harnesses that use it (OpenCode, oh-my-pi, pi, dsh).
 
 - **Language:** TypeScript (ESM, `"type": "module"`)
-- **Runtime:** Node.js >= 22 (`engines` in `package.json`)
-- **HTTP:** Hono + `@hono/node-server`; **CLI:** `@clack/prompts`; **logging:** Pino; **rate limit:** `hono-rate-limiter`
+- **Runtime:** Node.js >= 22.12 (`engines` in `package.json`; Hono 5 is ESM-only)
+- **HTTP:** Hono + `@hono/node-server`; **CLI:** `@clack/prompts`; **logging:** Pino; **rate limit:** internal `createRateLimiter` middleware (`src/rate-limit.ts`)
 - **Test:** Vitest 5.x with `@vitest/coverage-v8` (95% thresholds)
 - **Build:** `tsc` → `dist/` (no bundler)
 - **Binaries:** `saros-proxy` (`dist/index.js`) and `saros-proxy-setup` (`dist/cli/setup.js`)
@@ -67,6 +67,7 @@ the gate proves nothing.
 src/
   index.ts            — Entry point: CLI dispatch, server startup, graceful shutdown
   proxy.ts            — Hono app: routes, CORS, rate limit, forwarding, SSE, failover
+  rate-limit.ts       — Fixed-window in-memory rate limiter (per-IP, draft-6 headers, 429 + Retry-After)
   proxy-logic.ts      — Pure logic: key selection, circuit breaker
   config.ts           — YAML/env/CLI config loading, validation, OS config dirs
   constants.ts        — Shared defaults and magic numbers
@@ -136,7 +137,7 @@ HTTP surface: `GET /health`, `GET /debug/recent`, `GET /v1/models`,
 - **Harness config:** `configharness` writes one file per harness — `opencode.jsonc`, omp `models.yml`, pi `models.json`, dsh `cordis.patch.yml` — and `sync-models` runs the full sync across every enabled harness: pi/omp/dsh get their model list rewritten from the catalog, while the opencode upstream diff only adds ids missing from `opencode.json`. `probe` proves each enabled harness end to end.
 - **Model catalog:** `assets/models.json` is generated. Do not hand-edit it: `npm run models:refresh` merges models.dev metadata with the live catalogs, and the Models refresh workflow regenerates it weekly with a data-only PR into `dev`.
 - **Security:** CORS origin whitelist, HTTPS-only upstream, key filtering (min 20 chars; `oc_sk_`, `sk-` or `user_` prefix).
-- **Rate limiting:** Via `hono-rate-limiter` middleware.
+- **Rate limiting:** Fixed window of 100 req/min per IP by the internal `createRateLimiter` middleware (`src/rate-limit.ts`): window anchored on the client's first request, draft-6 `RateLimit-*` headers, `429` with `{"error":"Too many requests, please try again later"}` and `Retry-After`. Key comes from `x-forwarded-for` (first hop), then `x-real-ip`, then the socket address. State is per app instance and expires opportunistically, with no background timer.
 
 ## Scripts
 
