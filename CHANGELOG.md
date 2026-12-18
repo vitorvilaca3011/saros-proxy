@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-18
+
+### Added
+
+- **CommandCode requests now carry `CommandCode-Session-Id`.** Since 2026-12-23 00:00 UTC the
+  CommandCode provider API answers `400 session_id_required` on `/provider/v1` routes without a
+  conversation id in that header (1..256 printable ASCII characters, one stable value per
+  conversation). Saros forwards a valid client-supplied value verbatim, accepts CommandCode's
+  documented fallback headers in Saros's preference order (`X-Claude-Code-Session-Id`,
+  `x-deepseek-harness-session-id`, `agent-session-id`, `x-session-affinity`, `x-session-id`,
+  `session-id`, `session_id`) and copies the first valid one into `CommandCode-Session-Id` while
+  leaving the original header intact when it is valid. Invalid or empty values are skipped, invalid
+  session headers are dropped from the forwarded request, and otherwise a stable id is derived from
+  the conversation (OpenCode-Go keeps forwarding a non-empty client value without this validation).
+  The derivation also reads Responses API `input` (string or item array) and `prompt_cache_key`, so
+  `/v1/responses` requests no longer share one constant id per model; with `previous_response_id`
+  and a short `input` (e.g. only `function_call_output`) each turn derives a new id, so clients in
+  that mode must send a session header or a stable `prompt_cache_key`.
+
+### Fixed
+
+- **`saros-proxy setup` runs its smoke test in the published package.** The smoke proxy entry
+  was resolved as `<package>/src/index.ts`, which the npm tarball does not ship (`files` publishes
+  `dist/` only), so in an installed package the child exited immediately and `setup` printed a
+  warning and exited 0 without running the smoke. The entry is now chosen from what exists —
+  `src/index.ts` through tsx in a checkout, `dist/index.js` directly in a package — and a missing
+  entry is reported clearly. The install end-to-end test requires `Smoke test passed` from the
+  packed CLI.
+
+- **`sync-models` no longer hides a metadata fallback or a misleading rotation count.**
+  When the models.dev document cannot be fetched, the sync logs a
+  `models.metadata-unavailable` warning that model names and rotation counts may be stale
+  and continues with the bundled catalog. When a provider catalog cannot be fetched, it
+  logs the same warning and skips that provider's entries. A model whose serving-key
+  count includes a provider that answered `maybe` (catalog not loaded) is written without
+  the `(n)` suffix instead of a definitive count that undercounts the pool; providers
+  answering `no` are still excluded.
+
 ## [1.6.2] - 2026-12-14
 
 ### Fixed
@@ -997,7 +1035,8 @@ First stable release. The public surface — the `/v1/*` and `/zen/go/v1/*` rout
 - Hop-by-hop header sanitization
 - Non-root Docker user
 
-[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.3...HEAD
+[1.6.3]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.1...v1.6.0

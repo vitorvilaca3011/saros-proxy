@@ -33,6 +33,10 @@ describe('rotation-width annotation', () => {
     expect(annotateName('Claude Sonnet 5', 1)).toBe('Claude Sonnet 5 (1)');
     expect(annotateName('No keys model', 0)).toBe('No keys model');
   });
+
+  it('omits the suffix when the serving-key count is unknown', () => {
+    expect(annotateName('DeepSeek V4 Flash', null)).toBe('DeepSeek V4 Flash');
+  });
 });
 
 /** Two-key mixed pool: opencode-go + commandcode. */

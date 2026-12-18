@@ -1318,6 +1318,7 @@ describe('syncOpencodeModelsWithUpstream', () => {
 
     // models.dev fetch fails
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')));
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
 
     const configPath = join(tmpDir, 'opencode.json');
     writeFileSync(configPath, JSON.stringify(sarosProviderBlock(), null, 2));
@@ -1327,6 +1328,10 @@ describe('syncOpencodeModelsWithUpstream', () => {
       configPath,
     );
     expect(result.success).toBe(true); // sync still succeeds
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ evt: 'models.metadata-unavailable' }),
+      expect.stringContaining('names and rotation counts may be stale'),
+    );
 
     const written = JSON.parse(readFileSync(configPath, 'utf-8'));
     const models = written.provider['saros-proxy'].models;

@@ -1236,6 +1236,63 @@ describe('syncModelsInAllHarnesses', () => {
       (saros.models as Array<{ id: string }>).some((m) => m.id === 'deepseek-v4-pro'),
     ).toBe(true);
   });
+
+  it('warns and writes names without (n) when models.dev and a provider catalog fail', async () => {
+    const ompPath = join(tmpDir, '.omp', 'agent', 'models.yml');
+    mkdirSync(dirname(ompPath), { recursive: true });
+    writeFileSync(ompPath, stringifyYaml({ providers: { lmstudio: { models: [] } } }), 'utf-8');
+    writeHarnessSettings(['omp']);
+
+    mockedFetchUpstreamIds.mockReset();
+    mockedFetchModelsDevMetadata.mockReset();
+    mockedFetchModelsDevProvider.mockReset();
+    mockedBuildMinimalStub.mockReset();
+    mockedFetchUpstreamIds.mockResolvedValue(['deepseek-v4.1-flash']);
+    mockedFetchModelsDevMetadata.mockResolvedValue(null);
+    mockedFetchModelsDevProvider.mockResolvedValue(null);
+    mockedBuildMinimalStub.mockImplementation((id: string) => ({
+      id,
+      name: 'DeepSeek V4.1 Flash 1017',
+      reasoning: true,
+      limit: { context: 1000000, output: 65536 },
+      modalities: { input: ['text'], output: ['text'] },
+    }));
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const ccCatalog = vi.spyOn(commandcodeProvider, 'fetchCatalog').mockResolvedValue(null);
+    const ocCatalog = vi.spyOn(opencodeGoProvider, 'fetchCatalog').mockResolvedValue([]);
+    const ccAffinity = vi.spyOn(commandcodeProvider, 'modelAffinityByName').mockReturnValue('maybe');
+    try {
+      const config = {
+        port: 3000,
+        keys: [
+          { label: 'cc', key: 'user_cc-key-abcdefghijklmnop', provider: 'commandcode' },
+          { label: 'oc', key: 'sk-oc-key-abcdefghijklmnop', provider: 'opencode-go' },
+        ],
+      } as unknown as ProxyConfig;
+
+      const results = await syncModelsInAllHarnesses(config);
+
+      expect(results.map((r) => r.harness)).toEqual(['omp']);
+      expect(results[0].result.success).toBe(true);
+      const updated = parseYaml(readFileSync(ompPath, 'utf-8')) as Record<string, unknown>;
+      const saros = (updated.providers as Record<string, unknown>)[
+        'saros-proxy'
+      ] as Record<string, unknown>;
+      const models = saros.models as Array<{ id: string; name: string }>;
+      const model = models.find((m) => m.id === 'deepseek-v4.1-flash');
+      expect(model?.name).toBe('DeepSeek V4.1 Flash 1017');
+      expect(model?.name).not.toMatch(/\(\d+\)$/);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ evt: 'models.metadata-unavailable' }),
+        expect.stringContaining('names and rotation counts may be stale'),
+      );
+    } finally {
+      warn.mockRestore();
+      ccCatalog.mockRestore();
+      ocCatalog.mockRestore();
+      ccAffinity.mockRestore();
+    }
+  });
 });
 
 describe('buildCanonicalModels — provider catalogs', () => {
@@ -1243,10 +1300,16 @@ describe('buildCanonicalModels — provider catalogs', () => {
   // assertions below, not just the id values.
   const ambiguousWarning =
     'ambiguous bare name "%s" in the %s catalog: "%s" and "%s" normalize to it';
+  const ambiguousCalls = (spy: { mock: { calls: unknown[][] } }) =>
+    spy.mock.calls.filter(
+      ([message]) => typeof message === 'string' && message.includes(ambiguousWarning),
+    );
 
   beforeEach(() => {
+    mockedFetchModelsDevMetadata.mockReset();
+    mockedFetchModelsDevMetadata.mockResolvedValue({});
     mockedFetchModelsDevProvider.mockReset();
-    mockedFetchModelsDevProvider.mockResolvedValue(null);
+    mockedFetchModelsDevProvider.mockResolvedValue({});
   });
 
   afterEach(() => {
@@ -1258,7 +1321,8 @@ describe('buildCanonicalModels — provider catalogs', () => {
   it('appends commandcode-only models as @commandcode entries and aliases shared ones', async () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     mockedFetchUpstreamIds.mockResolvedValue(['deepseek-v4-flash', 'glm-5']);
-    mockedFetchModelsDevMetadata.mockResolvedValue(null);
+    vi.spyOn(commandcodeProvider, 'modelAffinityByName').mockReturnValue('no');
+    vi.spyOn(opencodeGoProvider, 'modelAffinityByName').mockReturnValue('no');
     mockedBuildMinimalStub.mockImplementation((id: string) => ({
       id,
       name: id,
@@ -1330,7 +1394,7 @@ describe('buildCanonicalModels — provider catalogs', () => {
 
   it('warns once when two ids of one provider catalog share a bare name', async () => {
     mockedFetchUpstreamIds.mockResolvedValue(['glm-5']);
-    mockedFetchModelsDevMetadata.mockResolvedValue(null);
+    mockedFetchModelsDevMetadata.mockResolvedValue({});
     mockedBuildMinimalStub.mockImplementation((id: string) => ({ id, name: id }));
     vi.spyOn(commandcodeProvider, 'fetchCatalog').mockResolvedValue([
       { id: 'vendor/x/alpha', name: 'X Alpha', context_length: 111 },
@@ -1346,7 +1410,7 @@ describe('buildCanonicalModels — provider catalogs', () => {
     const result = await buildCanonicalModels(config);
 
     // One warning for the ambiguous pair, naming both catalog ids.
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(ambiguousCalls(warn)).toHaveLength(1);
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining(ambiguousWarning),
       'alpha',
@@ -1366,7 +1430,7 @@ describe('buildCanonicalModels — provider catalogs', () => {
 
   it('reports a bare name once when three ids of one catalog collide', async () => {
     mockedFetchUpstreamIds.mockResolvedValue(['glm-5']);
-    mockedFetchModelsDevMetadata.mockResolvedValue(null);
+    mockedFetchModelsDevMetadata.mockResolvedValue({});
     mockedBuildMinimalStub.mockImplementation((id: string) => ({ id, name: id }));
     vi.spyOn(commandcodeProvider, 'fetchCatalog').mockResolvedValue([
       { id: 'vendor/x/alpha', name: 'X Alpha' },
@@ -1383,7 +1447,7 @@ describe('buildCanonicalModels — provider catalogs', () => {
     const result = await buildCanonicalModels(config);
 
     // The third colliding id is the same finding, not a second warning.
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(ambiguousCalls(warn)).toHaveLength(1);
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining(ambiguousWarning),
       'alpha',
@@ -1400,13 +1464,13 @@ describe('buildCanonicalModels — provider catalogs', () => {
 
   it('warns once when two upstream ids share a bare name', async () => {
     mockedFetchUpstreamIds.mockResolvedValue(['vendor/x/alpha', 'vendor/y/alpha']);
-    mockedFetchModelsDevMetadata.mockResolvedValue(null);
+    mockedFetchModelsDevMetadata.mockResolvedValue({});
     mockedBuildMinimalStub.mockImplementation((id: string) => ({ id, name: id }));
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
 
     const result = await buildCanonicalModels({ port: 3000 } as ProxyConfig);
 
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(ambiguousCalls(warn)).toHaveLength(1);
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining(ambiguousWarning),
       'alpha',
@@ -1425,7 +1489,7 @@ describe('buildCanonicalModels — provider catalogs', () => {
     // The default opencode-go key means the upstream /models pass and
     // opencodeGoProvider.fetchCatalog() return the same ids.
     mockedFetchUpstreamIds.mockResolvedValue(['vendor/x/alpha', 'vendor/y/alpha']);
-    mockedFetchModelsDevMetadata.mockResolvedValue(null);
+    mockedFetchModelsDevMetadata.mockResolvedValue({});
     mockedBuildMinimalStub.mockImplementation((id: string) => ({ id, name: id }));
     vi.spyOn(opencodeGoProvider, 'fetchCatalog').mockResolvedValue([
       { id: 'vendor/x/alpha' },
@@ -1443,7 +1507,7 @@ describe('buildCanonicalModels — provider catalogs', () => {
     // Upstream alone would also warn once: prove the mirrored provider
     // catalog actually ran, so this exercises the pair dedupe.
     expect(opencodeGoProvider.fetchCatalog).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(ambiguousCalls(warn)).toHaveLength(1);
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining(ambiguousWarning),
       'alpha',
@@ -1461,7 +1525,7 @@ describe('buildCanonicalModels — provider catalogs', () => {
       'vendor/y/alpha',
       'vendor/z/alpha',
     ]);
-    mockedFetchModelsDevMetadata.mockResolvedValue(null);
+    mockedFetchModelsDevMetadata.mockResolvedValue({});
     mockedBuildMinimalStub.mockImplementation((id: string) => ({ id, name: id }));
     vi.spyOn(opencodeGoProvider, 'fetchCatalog').mockResolvedValue([
       { id: 'vendor/x/alpha' },
@@ -1480,7 +1544,7 @@ describe('buildCanonicalModels — provider catalogs', () => {
     // Marking the catalog bare before the pair check keeps the mirrored third
     // id from starting a new pair warning.
     expect(opencodeGoProvider.fetchCatalog).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(ambiguousCalls(warn)).toHaveLength(1);
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining(ambiguousWarning),
       'alpha',
@@ -1712,6 +1776,170 @@ describe('buildCanonicalModels — provider catalogs', () => {
 
     const result = await buildCanonicalModels(config);
     expect(result['glm-5']).toBeDefined(); // upstream list unaffected
+  });
+
+  it('waits for every provider catalog before counting keys on a mixed pool', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    mockedFetchUpstreamIds.mockResolvedValue(['glm-5']);
+    mockedBuildMinimalStub.mockImplementation((id: string) => ({ id, name: id }));
+
+    let opencodeCatalogLoaded = false;
+    let resolveOpencodeCatalog!: (catalog: Array<Record<string, unknown>>) => void;
+    const opencodeCatalog = new Promise<Array<Record<string, unknown>>>((resolve) => {
+      resolveOpencodeCatalog = resolve;
+    });
+    vi.spyOn(opencodeGoProvider, 'fetchCatalog').mockReturnValue(opencodeCatalog);
+    vi.spyOn(opencodeGoProvider, 'modelAffinityByName').mockImplementation(() =>
+      opencodeCatalogLoaded ? 'yes' : 'maybe',
+    );
+    vi.spyOn(commandcodeProvider, 'fetchCatalog').mockResolvedValue([
+      { id: 'vendor/cc-only', name: 'CC Only' },
+    ]);
+    vi.spyOn(commandcodeProvider, 'modelAffinity').mockReturnValue('yes');
+    vi.spyOn(commandcodeProvider, 'modelAffinityByName').mockReturnValue('no');
+
+    const config = {
+      port: 3000,
+      keys: [
+        { label: 'oc', key: 'sk-oc-key-abcdefghijklmnop', provider: 'opencode-go' },
+        { label: 'cc', key: 'user_cc-key-abcdefghijklmnop', provider: 'commandcode' },
+      ],
+    } as unknown as ProxyConfig;
+
+    const pending = buildCanonicalModels(config);
+    // Let commandcode's catalog and entries run while opencode-go is pending:
+    // the old per-provider Promise.all counted commandcode entries here and
+    // saw opencode-go as 'maybe'. Microtask yields only; no wall-clock wait.
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    opencodeCatalogLoaded = true;
+    resolveOpencodeCatalog([]);
+    const result = await pending;
+
+    const entry = result['vendor/cc-only@commandcode'] as Record<string, unknown>;
+    expect(entry.name).toBe('CC Only (2)');
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.objectContaining({ evt: 'models.metadata-unavailable' }),
+      expect.stringContaining('opencode-go catalog'),
+    );
+  });
+
+  it('warns and omits the rotation count when metadata and a provider catalog fail', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    mockedFetchUpstreamIds.mockResolvedValue(['deepseek-v4.1-flash']);
+    mockedFetchModelsDevMetadata.mockResolvedValue(null);
+    mockedFetchModelsDevProvider.mockResolvedValue(null);
+    mockedBuildMinimalStub.mockImplementation((id: string) => ({
+      id,
+      name: 'DeepSeek V4.1 Flash 1017',
+    }));
+    vi.spyOn(commandcodeProvider, 'fetchCatalog').mockResolvedValue(null);
+    vi.spyOn(opencodeGoProvider, 'fetchCatalog').mockResolvedValue([]);
+    vi.spyOn(commandcodeProvider, 'modelAffinityByName').mockReturnValue('maybe');
+
+    const config = {
+      port: 3000,
+      keys: [
+        { label: 'cc', key: 'user_cc-key-abcdefghijklmnop', provider: 'commandcode' },
+        { label: 'oc', key: 'sk-oc-key-abcdefghijklmnop', provider: 'opencode-go' },
+      ],
+    } as unknown as ProxyConfig;
+
+    const result = await buildCanonicalModels(config);
+
+    expect((result['deepseek-v4.1-flash'] as Record<string, unknown>).name).toBe(
+      'DeepSeek V4.1 Flash 1017',
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ evt: 'models.metadata-unavailable' }),
+      expect.stringContaining('commandcode catalog, models.dev'),
+    );
+    expect(warn.mock.calls[0]?.[1]).toContain('names and rotation counts may be stale');
+  });
+
+  it('keeps the rotation count when metadata succeeds and every provider answers yes/no', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    mockedFetchUpstreamIds.mockResolvedValue(['deepseek-v4.1-flash']);
+    mockedBuildMinimalStub.mockImplementation((id: string) => ({
+      id,
+      name: 'DeepSeek V4.1 Flash 1214',
+    }));
+    vi.spyOn(commandcodeProvider, 'fetchCatalog').mockResolvedValue([]);
+    vi.spyOn(opencodeGoProvider, 'fetchCatalog').mockResolvedValue([]);
+    vi.spyOn(commandcodeProvider, 'modelAffinityByName').mockReturnValue('yes');
+    vi.spyOn(opencodeGoProvider, 'modelAffinityByName').mockReturnValue('no');
+
+    const config = {
+      port: 3000,
+      keys: [
+        { label: 'cc', key: 'user_cc-key-abcdefghijklmnop', provider: 'commandcode' },
+        { label: 'oc', key: 'sk-oc-key-abcdefghijklmnop', provider: 'opencode-go' },
+      ],
+    } as unknown as ProxyConfig;
+
+    const result = await buildCanonicalModels(config);
+
+    expect((result['deepseek-v4.1-flash'] as Record<string, unknown>).name).toBe(
+      'DeepSeek V4.1 Flash 1214 (2)',
+    );
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a non-owner provider answering no as unknown', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    mockedFetchUpstreamIds.mockResolvedValue(['deepseek-v4.1-flash']);
+    mockedBuildMinimalStub.mockImplementation((id: string) => ({
+      id,
+      name: 'DeepSeek V4.1 Flash 1214',
+    }));
+    vi.spyOn(commandcodeProvider, 'fetchCatalog').mockResolvedValue([]);
+    vi.spyOn(opencodeGoProvider, 'fetchCatalog').mockResolvedValue([]);
+    vi.spyOn(commandcodeProvider, 'modelAffinityByName').mockReturnValue('no');
+
+    const config = {
+      port: 3000,
+      keys: [
+        { label: 'cc', key: 'user_cc-key-abcdefghijklmnop', provider: 'commandcode' },
+        { label: 'oc', key: 'sk-oc-key-abcdefghijklmnop', provider: 'opencode-go' },
+      ],
+    } as unknown as ProxyConfig;
+
+    const result = await buildCanonicalModels(config);
+
+    expect((result['deepseek-v4.1-flash'] as Record<string, unknown>).name).toBe(
+      'DeepSeek V4.1 Flash 1214 (1)',
+    );
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('warns when a non-owner provider catalog fails even if models.dev succeeded', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    mockedFetchUpstreamIds.mockResolvedValue(['deepseek-v4.1-flash']);
+    mockedBuildMinimalStub.mockImplementation((id: string) => ({
+      id,
+      name: 'DeepSeek V4.1 Flash 1214',
+    }));
+    vi.spyOn(commandcodeProvider, 'fetchCatalog').mockResolvedValue(null);
+    vi.spyOn(opencodeGoProvider, 'fetchCatalog').mockResolvedValue([]);
+    vi.spyOn(commandcodeProvider, 'modelAffinityByName').mockReturnValue('maybe');
+
+    const config = {
+      port: 3000,
+      keys: [
+        { label: 'cc', key: 'user_cc-key-abcdefghijklmnop', provider: 'commandcode' },
+        { label: 'oc', key: 'sk-oc-key-abcdefghijklmnop', provider: 'opencode-go' },
+      ],
+    } as unknown as ProxyConfig;
+
+    const result = await buildCanonicalModels(config);
+
+    expect((result['deepseek-v4.1-flash'] as Record<string, unknown>).name).toBe(
+      'DeepSeek V4.1 Flash 1214',
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ evt: 'models.metadata-unavailable' }),
+      expect.stringContaining('commandcode catalog'),
+    );
+    expect(warn.mock.calls[0]?.[1]).toContain('names and rotation counts may be stale');
   });
 
   it('toPiOmpModel skips junk reasoning_options and unknown effort values', () => {

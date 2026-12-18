@@ -1636,3 +1636,178 @@ describe('14. cross-provider failover on an unsupported model', () => {
     expect(chatRequests().length).toBe(1);
   });
 });
+
+// -----------------------------------------------------------------------
+// 15. CommandCode session header
+// -----------------------------------------------------------------------
+
+describe('15. CommandCode session header', () => {
+  let proxy: ProxyContext;
+
+  beforeAll(async () => {
+    const cfg = baseConfig(upstreamPort);
+    cfg.keys = [{ label: 'cc', key: `user_e2e-${'d'.repeat(24)}`, provider: 'commandcode' }];
+    cfg.upstreams = { commandcode: `http://127.0.0.1:${upstreamPort}` };
+    proxy = await startProxy(cfg);
+  });
+  afterAll(async () => { await proxy.close(); });
+
+  beforeEach(() => {
+    mockControl.setDefaultResponse(200, JSON.stringify({ ok: true }));
+  });
+
+  function commandcodeChat(
+    messages: unknown[],
+    extraHeaders: Record<string, string> = {},
+  ): Promise<Response> {
+    return pf(proxy.port, '/zen/go/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...extraHeaders },
+      body: JSON.stringify({
+        model: 'ds-v4-flash@commandcode',
+        messages,
+        stream: false,
+      }),
+    });
+  }
+
+  function lastChatHeaders(): IncomingHttpHeaders {
+    const sent = chatRequests().at(-1);
+    expect(sent).toBeDefined();
+    return sent!.headers;
+  }
+
+  it('sends a derived CommandCode-Session-Id and keeps it stable per conversation', async () => {
+    const messages = [{ role: 'user', content: 'first conversation turn' }];
+    expect((await commandcodeChat(messages)).status).toBe(200);
+    const first = lastChatHeaders()['commandcode-session-id'];
+    expect(String(first)).toMatch(/^[0-9a-f]{32}$/);
+
+    expect((await commandcodeChat(messages)).status).toBe(200);
+    expect(lastChatHeaders()['commandcode-session-id']).toBe(first);
+
+    expect((await commandcodeChat([{ role: 'user', content: 'different first message' }])).status)
+      .toBe(200);
+    expect(lastChatHeaders()['commandcode-session-id']).not.toBe(first);
+  });
+
+  it('forwards a client CommandCode-Session-Id verbatim', async () => {
+    const res = await commandcodeChat(
+      [{ role: 'user', content: 'hi' }],
+      { 'CommandCode-Session-Id': 'xyz' },
+    );
+
+    expect(res.status).toBe(200);
+    expect(lastChatHeaders()['commandcode-session-id']).toBe('xyz');
+  });
+
+  it('copies a valid fallback header into CommandCode-Session-Id and forwards it intact', async () => {
+    const res = await commandcodeChat(
+      [{ role: 'user', content: 'hi' }],
+      { 'x-session-id': 'abc' },
+    );
+
+    expect(res.status).toBe(200);
+    const headers = lastChatHeaders();
+    expect(headers['commandcode-session-id']).toBe('abc');
+    expect(headers['x-session-id']).toBe('abc');
+  });
+
+  it('skips an invalid provider header and copies the next valid fallback', async () => {
+    const res = await commandcodeChat(
+      [{ role: 'user', content: 'hi' }],
+      { 'CommandCode-Session-Id': 'null', 'x-session-id': 'abc' },
+    );
+
+    expect(res.status).toBe(200);
+    const headers = lastChatHeaders();
+    expect(headers['commandcode-session-id']).toBe('abc');
+    expect(headers['x-session-id']).toBe('abc');
+  });
+
+  it.each([
+    ['literal null', 'null'],
+    ['over 256 chars', 'a'.repeat(300)],
+    ['non-printable', 'bad\u00e9value'],
+  ])('replaces an invalid client session value with a derived id (%s)', async (_label, value) => {
+    const res = await commandcodeChat(
+      [{ role: 'user', content: 'hi' }],
+      { 'CommandCode-Session-Id': value },
+    );
+
+    expect(res.status).toBe(200);
+    const headers = lastChatHeaders();
+    expect(String(headers['commandcode-session-id'])).toMatch(/^[0-9a-f]{32}$/);
+    expect(headers['commandcode-session-id']).not.toBe(value);
+  });
+
+  it('drops an invalid fallback session header instead of forwarding it', async () => {
+    const res = await commandcodeChat(
+      [{ role: 'user', content: 'hi' }],
+      { 'x-session-id': 'null' },
+    );
+
+    expect(res.status).toBe(200);
+    const headers = lastChatHeaders();
+    expect(String(headers['commandcode-session-id'])).toMatch(/^[0-9a-f]{32}$/);
+    expect(headers['x-session-id']).toBeUndefined();
+  });
+
+  it('prefers a specific fallback header over a generic one', async () => {
+    const res = await commandcodeChat(
+      [{ role: 'user', content: 'hi' }],
+      { 'agent-session-id': 'specific', 'session_id': 'generic' },
+    );
+
+    expect(res.status).toBe(200);
+    expect(lastChatHeaders()['commandcode-session-id']).toBe('specific');
+  });
+
+  it('derives a stable CommandCode-Session-Id for Anthropic-format /v1/messages', async () => {
+    const post = () => pf(proxy.port, '/v1/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'ds-v4-flash@commandcode',
+        max_tokens: 16,
+        messages: [{ role: 'user', content: 'hi from messages' }],
+      }),
+    });
+    const lastMessagesHeaders = (): IncomingHttpHeaders => {
+      const sent = mockControl.getRequestLog()
+        .filter((entry) => entry.url.endsWith('/provider/v1/messages'))
+        .at(-1);
+      expect(sent).toBeDefined();
+      return sent!.headers;
+    };
+
+    expect((await post()).status).toBe(200);
+    const first = lastMessagesHeaders()['commandcode-session-id'];
+    expect(String(first)).toMatch(/^[0-9a-f]{32}$/);
+
+    expect((await post()).status).toBe(200);
+    expect(lastMessagesHeaders()['commandcode-session-id']).toBe(first);
+  });
+
+  it('derives distinct ids for Responses API string inputs', async () => {
+    const post = (input: string) => pf(proxy.port, '/v1/responses', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'ds-v4-flash@commandcode', input, stream: false }),
+    });
+    const lastResponsesHeaders = (): IncomingHttpHeaders => {
+      const sent = mockControl.getRequestLog()
+        .filter((entry) => entry.url.endsWith('/provider/v1/responses'))
+        .at(-1);
+      expect(sent).toBeDefined();
+      return sent!.headers;
+    };
+
+    expect((await post('first responses input')).status).toBe(200);
+    const first = lastResponsesHeaders()['commandcode-session-id'];
+    expect(String(first)).toMatch(/^[0-9a-f]{32}$/);
+
+    expect((await post('second responses input')).status).toBe(200);
+    expect(lastResponsesHeaders()['commandcode-session-id']).not.toBe(first);
+  });
+});

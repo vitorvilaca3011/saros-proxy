@@ -16,6 +16,7 @@ import {
   fetchModelsDevProvider,
   findProviderModel,
   pickModelsDevFields,
+  warnModelsMetadataUnavailable,
 } from '../models-dev.js';
 import type { ModelsDevModelMap } from '../models-dev.js';
 import { loadModelsCatalog } from '../models-catalog.js';
@@ -134,9 +135,11 @@ export function bareModelName(modelId: string): string {
  * Annotate a display name with how many keys can serve the model,
  * e.g. "DeepSeek V4 Flash (3)". Communicates rotation width: '(3)' rotates
  * across 3 accounts (possibly cross-provider), '(1)' is a single key.
+ * A null count means a provider's affinity is unknown: omit the suffix rather
+ * than printing a misleading count.
  */
-export function annotateName(name: string, keyCount: number): string {
-  if (keyCount <= 0) return name;
+export function annotateName(name: string, keyCount: number | null): string {
+  if (keyCount === null || keyCount <= 0) return name;
   return `${name} (${keyCount})`;
 }
 
@@ -145,23 +148,36 @@ export function annotateName(name: string, keyCount: number): string {
  *
  * The owning provider (whose catalog the entry came from) always serves it.
  * Every OTHER provider must claim the model definitively ('yes' via
- * bare-name/affinity check) — a structural 'maybe' does not count, or
- * blanket-maybe providers (opencode-go) would overcount models they don't
- * actually have (e.g. claude-*).
+ * bare-name/affinity check). A 'maybe' makes the count unknown (null) rather
+ * than silently undercounting it: blanket-maybe/open-catalog providers would
+ * overcount models they don't actually have (e.g. claude-*) if counted, and a
+ * definitive '(1)' on a two-key pool is misleading. 'no' still excludes the
+ * key from the count.
  */
 function countServingKeys(
   config: ProxyConfig,
   bareName: string,
   owner: ProviderId,
-): number {
-  return (config.keys ?? []).filter((k) => {
+  unavailable?: Set<string>,
+): number | null {
+  let count = 0;
+  for (const k of config.keys ?? []) {
     const provider = getProvider(inferProvider(k));
-    if (!provider) return false;
-    if (provider.id === owner) return true;
-    const byName = provider.modelAffinityByName?.(bareName);
-    if (byName) return byName === 'yes';
-    return provider.modelAffinity(bareName) === 'yes';
-  }).length;
+    if (!provider) continue;
+    if (provider.id === owner) {
+      count++;
+      continue;
+    }
+    const verdict = provider.modelAffinityByName
+      ? provider.modelAffinityByName(bareName)
+      : provider.modelAffinity(bareName);
+    if (verdict === 'maybe') {
+      unavailable?.add(`${provider.id} catalog`);
+      return null;
+    }
+    if (verdict === 'yes') count++;
+  }
+  return count;
 }
 
 /**
@@ -204,7 +220,7 @@ function providerCatalogToCanonical(
   modelId: string,
   nativeId: string,
   entry: Record<string, unknown>,
-  keyCount: number,
+  keyCount: number | null,
   devModels: ModelsDevModelMap,
 ): Record<string, unknown> {
   const devEntry = findProviderModel(devModels, nativeId);
@@ -271,6 +287,7 @@ async function appendProviderCatalogModels(
   map: Record<string, unknown>,
   existingIds: Set<string>,
   config: ProxyConfig,
+  unavailable: Set<string>,
 ): Promise<void> {
   const configured = new Set<ProviderId>((config.keys ?? []).map((k) => inferProvider(k)));
   const providers = allProviders().filter(
@@ -289,8 +306,8 @@ async function appendProviderCatalogModels(
   //  - reportedPairs reports the same id pair once per build even when the
   //    upstream list and a provider catalog expose it twice (opencode-go
   //    mirrors the upstream /models endpoint). When two providers serve the
-  //    same pair, the owner in the log is whichever reported first — under
-  //    Promise.all that can vary between runs.
+  //    same pair, the owner in the log is the first provider processed
+  //    (allProviders order): every catalog fetch is awaited before processing.
   // Both keys join with NUL. Ids come from URL path segments, so NUL is not
   // reachable and the join is collision-free; JSON.stringify is unnecessary.
   const reportedPairs = new Set<string>();
@@ -320,49 +337,62 @@ async function appendProviderCatalogModels(
   };
   for (const id of existingIds) indexBareName(byBareName, id, 'upstream');
 
-  await Promise.all(
+  // Fetch every provider catalog and models.dev slice before processing any
+  // entries. Counting a model's serving keys reads the other providers'
+  // affinity caches, so processing one catalog while another fetch is still
+  // in flight would see 'maybe' and drop the count on a healthy pool.
+  const fetched = await Promise.all(
     providers.map(async (provider) => {
-      const catalog = await provider.fetchCatalog();
-      if (!catalog) return;
-      // models.dev slice for this provider, consulted per entry. Shared TTL
-      // cache: when buildMinimalStub already fetched opencode-go this is free.
-      const devModels = (await fetchModelsDevProvider(provider.id)) ?? {};
-      // Raw ids already seen in THIS catalog, by bare name. A repeat means the
-      // catalog itself is ambiguous — the cross-provider map below would
-      // otherwise alias the second id onto the first without a trace.
-      const catalogBareIds = new Map<string, string>();
-      for (const entry of catalog) {
-        const rawId = typeof entry.id === 'string' ? entry.id : '';
-        if (!rawId) continue;
-        indexBareName(catalogBareIds, rawId, provider.id);
-        const bare = bareModelName(rawId);
-        const existingId = byBareName.get(bare);
-        if (existingId) {
-          // Same model served by both providers → alias it onto the existing
-          // entry so either id routes to the full serving key pool.
-          const entryRec = map[existingId] as Record<string, unknown>;
-          const aliases = Array.isArray(entryRec?.aliases)
-            ? (entryRec.aliases as string[])
-            : [];
-          if (!aliases.includes(rawId)) aliases.push(rawId);
-          entryRec.aliases = aliases;
-          continue;
-        }
-        if (provider.modelAffinity(rawId) !== 'yes') continue; // not uniquely claimable
-        const suffixedId = `${rawId}${PROVIDER_MODEL_SUFFIX}${provider.id}`;
-        if (existingIds.has(suffixedId)) continue;
-        existingIds.add(suffixedId);
-        byBareName.set(bare, suffixedId);
-        map[suffixedId] = providerCatalogToCanonical(
-          suffixedId,
-          rawId,
-          entry,
-          countServingKeys(config, bare, provider.id),
-          devModels,
-        );
-      }
+      const [catalog, slice] = await Promise.all([
+        provider.fetchCatalog(),
+        fetchModelsDevProvider(provider.id),
+      ]);
+      return { provider, catalog, slice };
     }),
   );
+
+  for (const { provider, catalog, slice } of fetched) {
+    if (slice === null) unavailable.add('models.dev');
+    if (!catalog) {
+      unavailable.add(`${provider.id} catalog`);
+      continue;
+    }
+    const devModels = slice ?? {};
+    // Raw ids already seen in THIS catalog, by bare name. A repeat means the
+    // catalog itself is ambiguous — the cross-provider map below would
+    // otherwise alias the second id onto the first without a trace.
+    const catalogBareIds = new Map<string, string>();
+    for (const entry of catalog) {
+      const rawId = typeof entry.id === 'string' ? entry.id : '';
+      if (!rawId) continue;
+      indexBareName(catalogBareIds, rawId, provider.id);
+      const bare = bareModelName(rawId);
+      const existingId = byBareName.get(bare);
+      if (existingId) {
+        // Same model served by both providers → alias it onto the existing
+        // entry so either id routes to the full serving key pool.
+        const entryRec = map[existingId] as Record<string, unknown>;
+        const aliases = Array.isArray(entryRec?.aliases)
+          ? (entryRec.aliases as string[])
+          : [];
+        if (!aliases.includes(rawId)) aliases.push(rawId);
+        entryRec.aliases = aliases;
+        continue;
+      }
+      if (provider.modelAffinity(rawId) !== 'yes') continue; // not uniquely claimable
+      const suffixedId = `${rawId}${PROVIDER_MODEL_SUFFIX}${provider.id}`;
+      if (existingIds.has(suffixedId)) continue;
+      existingIds.add(suffixedId);
+      byBareName.set(bare, suffixedId);
+      map[suffixedId] = providerCatalogToCanonical(
+        suffixedId,
+        rawId,
+        entry,
+        countServingKeys(config, bare, provider.id, unavailable),
+        devModels,
+      );
+    }
+  }
 }
 
 /**
@@ -390,7 +420,9 @@ export async function buildCanonicalModels(
     ids = null;
   }
 
+  const unavailable = new Set<string>();
   const meta = await fetchModelsDevMetadata();
+  if (meta === null) unavailable.add('models.dev');
 
   if (ids && ids.length > 0) {
     const map: Record<string, unknown> = {};
@@ -399,7 +431,7 @@ export async function buildCanonicalModels(
       map[id] = buildMinimalStub(id, meta ?? undefined);
       seen.add(id);
     }
-    await appendProviderCatalogModels(map, seen, config);
+    await appendProviderCatalogModels(map, seen, config, unavailable);
     // Rotation-width annotation on the primary (opencode-go) entries:
     // "DeepSeek V4 Flash (3)" = 3 keys can serve this model.
     for (const [id, entry] of Object.entries(map)) {
@@ -409,13 +441,15 @@ export async function buildCanonicalModels(
         if (typeof rec.name === 'string') {
           rec.name = annotateName(
             rec.name,
-            countServingKeys(config, bareModelName(id), 'opencode-go'),
+            countServingKeys(config, bareModelName(id), 'opencode-go', unavailable),
           );
         }
       }
     }
+    warnModelsMetadataUnavailable(unavailable);
     return map;
   }
 
+  warnModelsMetadataUnavailable(unavailable);
   return loadModelsFromJson();
 }

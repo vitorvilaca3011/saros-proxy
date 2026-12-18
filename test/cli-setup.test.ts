@@ -12,6 +12,7 @@ import {
   writeFileSync,
   readFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   rmSync,
 } from 'node:fs';
@@ -19,7 +20,7 @@ import { dirname, join, resolve as pathResolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer, type Server } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 
@@ -32,6 +33,7 @@ import {
 import {
   generateYaml,
   backupExistingConfig,
+  resolveProxyEntryCommand,
   testProxy,
   setup,
   parseSetupArgs,
@@ -169,30 +171,49 @@ function getRandomPort(): Promise<number> {
 }
 
 /**
- * Kill the CLI and, on POSIX, the process group holding it.
+ * Kill a pid and every process below it.
  *
- * The smoke proxy leads its own group, so this is not enough once the CLI is
- * gone; `reapSmokeProxy` covers that group.
+ * POSIX signals the whole group first because the smoke proxy leads its own
+ * group; a single-process kill covers a group that is already gone. Windows
+ * has no process groups, so taskkill walks the tree; its failure on a vanished
+ * pid is expected and must not throw out of cleanup.
  */
-function killProcessGroup(child: ChildProcess, detached: boolean): void {
-  if (!child.pid) return;
-  if (!detached) {
-    spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
-      stdio: 'ignore',
-      windowsHide: true,
-    });
+function killPidTree(pid: number): void {
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('taskkill', ['/T', '/F', '/PID', String(pid)], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } catch {
+      // Already gone (taskkill exits 128) or taskkill is unavailable.
+    }
     return;
   }
   try {
-    process.kill(-child.pid, 'SIGKILL');
+    process.kill(-pid, 'SIGKILL');
   } catch {
-    // The group is already gone: the normal path once setup exited cleanly.
-    child.kill('SIGKILL');
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Already gone: the normal path once setup exited cleanly.
+    }
   }
 }
 
 /**
- * Kill the smoke proxy's process group recorded by testProxy, if any.
+ * Kill the CLI process tree.
+ *
+ * The smoke proxy leads its own group, so this is not enough once the CLI is
+ * gone; `reapSmokeProxy` covers that group.
+ */
+function killProcessGroup(child: ChildProcess): void {
+  if (!child.pid) return;
+  killPidTree(child.pid);
+}
+
+/**
+ * Kill the smoke proxy's process tree recorded by testProxy, if any.
  *
  * The product spawns the proxy in its own group, so it outlives a group kill
  * of the CLI; the pid file is the only handle a harness keeps on it.
@@ -201,15 +222,32 @@ function reapSmokeProxy(pidFile: string): void {
   if (!existsSync(pidFile)) return;
   const pid = Number.parseInt(readFileSync(pidFile, 'utf-8'), 10);
   if (!Number.isInteger(pid) || pid <= 0) return;
-  try {
-    process.kill(-pid, 'SIGKILL');
-  } catch {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Already gone: the normal path once the smoke test cleaned up.
-    }
-  }
+  killPidTree(pid);
+}
+
+/**
+ * Interrupt the setup CLI.
+ *
+ * POSIX only: the end-to-end interrupt test is skipped on Windows because a
+ * console Ctrl+C cannot be delivered to another process there.
+ */
+function interruptSetupCli(child: ChildProcess): void {
+  if (!child.pid) throw new Error('setup CLI has no pid');
+  process.kill(-child.pid, 'SIGINT');
+}
+
+/**
+ * Accept only the exit each platform produces for an interrupted setup.
+ *
+ * POSIX re-raises SIGINT, so the parent sees the signal or the shell's 130.
+ * Windows libuv performs TerminateProcess for SIGINT, which reports code 1.
+ */
+function isAcceptedInterruptExit(
+  platform: NodeJS.Platform,
+  exit: { code: number | null; signal: NodeJS.Signals | null },
+): boolean {
+  if (platform === 'win32') return exit.code === 1;
+  return exit.signal === 'SIGINT' || exit.code === 130;
 }
 
 /**
@@ -221,7 +259,6 @@ function reapSmokeProxy(pidFile: string): void {
  */
 function spawnSetupCli(port: number, configDir: string): {
   child: ChildProcess;
-  detached: boolean;
   pidFile: string;
   output: () => string;
 } {
@@ -252,7 +289,7 @@ function spawnSetupCli(port: number, configDir: string): {
   let output = '';
   child.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
   child.stderr?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
-  return { child, detached, pidFile, output: () => output };
+  return { child, pidFile, output: () => output };
 }
 
 /**
@@ -637,6 +674,91 @@ describe('CLI Setup Wizard', () => {
   // 4. Smoke Test (real proxy startup)
   // -----------------------------------------------------------------------
 
+  describe('Proxy entry command', () => {
+    let tmpDir: string;
+
+    beforeEach(() => {
+      tmpDir = createTempDir();
+    });
+
+    afterEach(async () => {
+      await removeTempDir(tmpDir);
+    });
+
+    function writeFileAt(relativePath: string): string {
+      const fullPath = join(tmpDir, relativePath);
+      mkdirSync(dirname(fullPath), { recursive: true });
+      writeFileSync(fullPath, '', 'utf-8');
+      return fullPath;
+    }
+
+    it('runs src/index.ts through tsx in a checkout layout', () => {
+      const srcEntry = writeFileAt(join('src', 'index.ts'));
+      const tsxCli = writeFileAt(join('node_modules', 'tsx', 'dist', 'cli.mjs'));
+      const configPath = join(tmpDir, 'config.yaml');
+
+      const result = resolveProxyEntryCommand(tmpDir, 4321, configPath);
+
+      expect(existsSync(srcEntry)).toBe(true);
+      if (process.platform === 'win32') {
+        expect(result.command).toBe(
+          `"${process.execPath}" "${tsxCli}" "${srcEntry}" serve --port 4321 --config "${configPath}"`,
+        );
+        expect(result.args).toEqual([]);
+        expect(result.shell).toBe(true);
+        expect(result.detached).toBe(false);
+      } else {
+        expect(result.command).toBe(process.execPath);
+        expect(result.args).toEqual([
+          tsxCli, srcEntry, 'serve', '--port', '4321', '--config', configPath,
+        ]);
+        expect(result.shell).toBe(false);
+        expect(result.detached).toBe(true);
+      }
+    });
+
+    it('prefers src/index.ts when both layouts exist', () => {
+      const srcEntry = writeFileAt(join('src', 'index.ts'));
+      const distEntry = writeFileAt(join('dist', 'index.js'));
+
+      const result = resolveProxyEntryCommand(tmpDir, 4321, undefined);
+      const rendered = `${result.command} ${result.args.join(' ')}`;
+
+      expect(rendered).toContain(srcEntry);
+      expect(rendered).not.toContain(distEntry);
+    });
+
+    it('runs dist/index.js directly with node in a package layout', () => {
+      const distEntry = writeFileAt(join('dist', 'index.js'));
+      const configPath = join(tmpDir, 'config.yaml');
+
+      const result = resolveProxyEntryCommand(tmpDir, 4321, configPath);
+
+      expect(existsSync(distEntry)).toBe(true);
+      expect(result.command).toBe(process.execPath);
+      expect(result.args).toEqual([
+        distEntry, 'serve', '--port', '4321', '--config', configPath,
+      ]);
+      expect(result.shell).toBe(false);
+      expect(result.detached).toBe(process.platform !== 'win32');
+      expect(result.args.join(' ')).not.toContain('tsx');
+    });
+
+    it('omits --config when no config path is given', () => {
+      const distEntry = writeFileAt(join('dist', 'index.js'));
+
+      const result = resolveProxyEntryCommand(tmpDir, 4321, undefined);
+
+      expect(result.args).toEqual([distEntry, 'serve', '--port', '4321']);
+    });
+
+    it('throws a clear error when neither entry exists', () => {
+      expect(() => resolveProxyEntryCommand(tmpDir, 4321, undefined)).toThrow(
+        /entry point not found.*src\/index\.ts or dist\/index\.js/i,
+      );
+    });
+  });
+
   describe('Smoke Test', () => {
     let tmpDir: string;
 
@@ -969,6 +1091,22 @@ describe('Non-interactive Setup', () => {
     });
   });
 
+  describe('interrupt exit contract', () => {
+    it('POSIX accepts the re-raised SIGINT and code 130', () => {
+      expect(isAcceptedInterruptExit('linux', { code: null, signal: 'SIGINT' })).toBe(true);
+      expect(isAcceptedInterruptExit('linux', { code: 130, signal: null })).toBe(true);
+      expect(isAcceptedInterruptExit('linux', { code: 1, signal: null })).toBe(false);
+      expect(isAcceptedInterruptExit('linux', { code: 0, signal: null })).toBe(false);
+    });
+
+    it('win32 accepts only code 1 from the libuv TerminateProcess emulation', () => {
+      expect(isAcceptedInterruptExit('win32', { code: 1, signal: null })).toBe(true);
+      expect(isAcceptedInterruptExit('win32', { code: null, signal: 'SIGINT' })).toBe(false);
+      expect(isAcceptedInterruptExit('win32', { code: 130, signal: null })).toBe(false);
+      expect(isAcceptedInterruptExit('win32', { code: 0, signal: null })).toBe(false);
+    });
+  });
+
   describe('process exit after the smoke test', () => {
     it('exits with code 0 and leaves nothing listening', async () => {
       const port = await getRandomPort();
@@ -989,13 +1127,17 @@ describe('Non-interactive Setup', () => {
         await expectNoListener(port, 'after setup exited', 300);
         expect(existsSync(join(tmpDir, 'config.yaml'))).toBe(true);
       } finally {
-        killProcessGroup(run.child, run.detached);
+        killProcessGroup(run.child);
         reapSmokeProxy(run.pidFile);
         run.child.stdout?.destroy();
         run.child.stderr?.destroy();
       }
     }, 30_000);
 
+    // Windows cannot deliver a console Ctrl+C to another process:
+    // process.kill maps to TerminateProcess, the CLI signal handler never
+    // runs, and its smoke proxy survives. The exit contract is covered by the
+    // platform unit tests above; only this end-to-end interrupt is POSIX.
     it.skipIf(process.platform === 'win32')(
       'kills the smoke proxy when the CLI is interrupted',
       async () => {
@@ -1005,7 +1147,7 @@ describe('Non-interactive Setup', () => {
         try {
           await waitForOutput(run, 'Starting proxy smoke test', 10_000);
           await waitForPidFile(run.pidFile, 10_000);
-          process.kill(-run.child.pid!, 'SIGINT');
+          interruptSetupCli(run.child);
 
           const exit = await waitForSetupExit(run.child, 10_000);
           expect(
@@ -1013,14 +1155,16 @@ describe('Non-interactive Setup', () => {
             `setup did not exit after SIGINT. Output:\n${run.output()}`,
           ).not.toBeNull();
 
-          // Re-raised signal: killed by SIGINT, or the shell's 128 + 2.
-          expect(exit!.signal === 'SIGINT' || exit!.code === 130).toBe(true);
+          expect(
+            isAcceptedInterruptExit(process.platform, exit!),
+            `unexpected exit after SIGINT: ${JSON.stringify(exit)}. Output:\n${run.output()}`,
+          ).toBe(true);
 
           // The proxy binds only after tsx compiles, so keep probing: an
           // orphan shows up here, the re-raised signal never lets it.
           await expectNoListener(port, 'after the CLI was interrupted', 3000);
         } finally {
-          killProcessGroup(run.child, run.detached);
+          killProcessGroup(run.child);
           reapSmokeProxy(run.pidFile);
           run.child.stdout?.destroy();
           run.child.stderr?.destroy();

@@ -224,3 +224,20 @@ export function resetModelsDevCache(): void {
   documentCache = null;
   documentRequest = null;
 }
+
+/** Structured event for a metadata/catalog fallback during model sync. */
+export const MODELS_METADATA_UNAVAILABLE_EVENT = 'models.metadata-unavailable';
+
+/**
+ * Warn once per build that models.dev metadata or a provider catalog was
+ * unavailable. Model names and rotation counts can then come from the bundled
+ * catalog (or be unknown), so the fallback is never silent.
+ */
+export function warnModelsMetadataUnavailable(sources: Iterable<string>): void {
+  const unique = [...new Set(sources)].sort();
+  if (unique.length === 0) return;
+  logger.warn(
+    { evt: MODELS_METADATA_UNAVAILABLE_EVENT },
+    `Model metadata unavailable (${unique.join(', ')}); model names and rotation counts may be stale`,
+  );
+}
