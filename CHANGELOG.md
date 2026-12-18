@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-18
+
 ### Added
 
 - **CommandCode requests now carry `CommandCode-Session-Id`.** Since 2026-12-23 00:00 UTC the
@@ -25,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that mode must send a session header or a stable `prompt_cache_key`.
 
 ### Fixed
+
+- **`saros-proxy setup` runs its smoke test in the published package.** The smoke proxy entry
+  was resolved as `<package>/src/index.ts`, which the npm tarball does not ship (`files` publishes
+  `dist/` only), so in an installed package the child exited immediately and `setup` printed a
+  warning and exited 0 without running the smoke. The entry is now chosen from what exists —
+  `src/index.ts` through tsx in a checkout, `dist/index.js` directly in a package — and a missing
+  entry is reported clearly. The install end-to-end test requires `Smoke test passed` from the
+  packed CLI.
 
 - **`sync-models` no longer hides a metadata fallback or a misleading rotation count.**
   When the models.dev document cannot be fetched, the sync logs a
@@ -1025,7 +1035,8 @@ First stable release. The public surface — the `/v1/*` and `/zen/go/v1/*` rout
 - Hop-by-hop header sanitization
 - Non-root Docker user
 
-[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.3...HEAD
+[1.6.3]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/vitorvilaca3011/saros-proxy/compare/v1.5.1...v1.6.0
