@@ -38,7 +38,7 @@ You can expect:
 - **Authentication to the proxy itself** — anyone who can reach the proxy port can use it. Bind to `127.0.0.1` in production.
 - **Man-in-the-middle between client and proxy** — the proxy listens on plain HTTP. Run behind a reverse proxy with TLS for production deployments.
 - **Compromised host** — if an attacker has access to the host running the proxy, they can read config files and environment variables.
-- **Rate-limit bypass with forged client headers** — the limiter keys on the client-supplied `x-forwarded-for` (first hop) or `x-real-ip`, and direct connections without those headers share the `unknown` bucket. A client that rotates those headers can exceed the limit; run behind a reverse proxy that sets them if the limit is a security control.
+- **Rate-limit bypass with forged client headers** — the limiter keys on the client-supplied `x-forwarded-for` (first hop) or `x-real-ip`, and direct connections without those headers share the `unknown` bucket. A client that rotates those headers can exceed the limit; run behind a reverse proxy that overwrites `x-forwarded-for`/`x-real-ip` with the client address if the limit is a security control.
 - **Upstream API issues** — the proxy passes through upstream errors transparently.
 
 ## Best Practices
